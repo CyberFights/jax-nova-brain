@@ -667,6 +667,12 @@ test('holographic interface assets serve and voice engine is original', async (t
   const index = await (await fetch(base + '/')).text();
   assert.match(index, /JAX BRAIN/);
   assert.match(index, /aiResearchBtn/);
+  const app = await (await fetch(base + '/js/app.js')).text();
+  // Lock screen must only hide after a verified unlock (refreshStats
+  // swallows errors, so awaiting it alone accepted any code).
+  assert.match(app, /const unlocked = await refreshStats\(\);/);
+  assert.match(app, /if \(unlocked\)/);
+  assert.match(app, /panelError/);
   const audio = await (await fetch(base + '/js/audio.js')).text();
   assert.match(audio, /class Talker/);
   assert.match(audio, /class Listener/);

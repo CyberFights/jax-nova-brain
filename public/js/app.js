@@ -118,31 +118,51 @@ async function sendChat(message) {
 }
 
 /* ---- AI option panels ---- */
+function panelError(err) {
+  displayCard('Locked / error', `<p>${esc(err.message || err)}</p>`);
+  showUtterance('jax', err.message || String(err));
+}
 $('#aiTrainBtn').onclick = async () => {
   const text = $('#aiTrain').value.trim();
   if (!text) return;
+  try {
   const data = await apiJson('/train', { text });
   displayCard('Trained', `<p>Learned ${data.trained_sentences ?? '?'} sentences. Brain now holds ` +
     `${data.brain?.learned_knowledge ?? '?'} learned entries.</p>`);
   $('#aiTrain').value = '';
   refreshStats();
+  } catch (err) { panelError(err); }
 };
 $('#aiResearchBtn').onclick = async () => {
   const query = $('#aiResearch').value.trim();
   if (!query) return;
   setState('thinking');
+  try {
   const data = await apiJson('/research', { query });
   displayCard('Research', `<p>${esc(data.answer || 'Nothing verified found.')}</p>` +
     `<small>verified: ${data.verified} · confidence ${Math.round((data.confidence || 0) * 100)}% · ` +
     `saved to brain: ${data.saved_to_brain} · sources: ${(data.sources || []).map((s) => esc(s.domain)).join(', ')}</small>`);
   showUtterance('jax', data.answer || 'I could not verify that one.');
   if (state.speak && data.answer) await talker.speak(data.answer);
+  } catch (err) { panelError(err); }
   setState('wake');
 };
 async function referencePixels() {
   const file = $('#aiReference').files?.[0];
   if (!file) return null;
-  const bitmap = await createImageBitmap(file);
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    // Safari fallback: decode via an <img> element instead.
+    bitmap = await new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that reference image.')); };
+      img.src = url;
+    });
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 48; canvas.height = 48;
   canvas.getContext('2d').drawImage(bitmap, 0, 0, 48, 48);
@@ -153,6 +173,7 @@ $('#aiImageBtn').onclick = async () => {
   const prompt = $('#aiImage').value.trim();
   if (!prompt) return;
   setState('thinking');
+  try {
   const data = await apiJson('/generate_image', {
     user_id: state.user, prompt,
     character: $('#aiCharacter').value.trim() || undefined,
@@ -165,11 +186,13 @@ $('#aiImageBtn').onclick = async () => {
   } else {
     displayCard('Image', `<p>${esc(data.response || data.error || 'Generation failed.')}</p>`);
   }
+  } catch (err) { panelError(err); }
   setState('wake');
 };
 $('#aiSaveCharacterBtn').onclick = async () => {
   const name = $('#aiCharacter').value.trim();
   if (!name) return;
+  try {
   const data = await apiJson('/character', {
     user_id: state.user, name,
     description: $('#aiImage').value.trim(),
@@ -178,18 +201,22 @@ $('#aiSaveCharacterBtn').onclick = async () => {
   displayCard('Character', `<p>Saved ${esc(name)} for consistent generation.</p>`);
   log(`character saved: ${name}`);
   return data;
+  } catch (err) { panelError(err); }
 };
 $('#aiPersonalityBtn').onclick = async () => {
   const system_prompt = $('#aiPersonality').value.trim();
-  await apiJson('/default_personality', { user_id: state.user, system_prompt });
-  displayCard('Personality', '<p>Default personality saved for your user.</p>');
+  try {
+    await apiJson('/default_personality', { user_id: state.user, system_prompt });
+    displayCard('Personality', '<p>Default personality saved for your user.</p>');
+  } catch (err) { panelError(err); }
 };
 async function refreshStats() {
   try {
     const res = await api('/brain');
     const data = await res.json();
     $('#brainStats').textContent = JSON.stringify(data, null, 1);
-  } catch { $('#brainStats').textContent = 'locked'; }
+    return true;
+  } catch { $('#brainStats').textContent = 'locked'; return false; }
 }
 $('#aiStatsBtn').onclick = refreshStats;
 $('#clearDisplay').onclick = () => { $('#displayStack').innerHTML = ''; };
@@ -274,12 +301,14 @@ $('#lockForm').onsubmit = async (e) => {
   state.apiKey = $('#lockCode').value;
   sessionStorage.setItem('jax.apiKey', state.apiKey);
   localStorage.setItem('jax.user', state.user);
-  try {
-    await refreshStats();
+  const unlocked = await refreshStats();
+  if (unlocked) {
     $('#lock').hidden = true;
+    $('#lockError').textContent = '';
     $('#chipUser span').textContent = state.user;
-  } catch {
-    $('#lockError').textContent = 'That code was rejected.';
+  } else {
+    $('#lock').hidden = false;
+    $('#lockError').textContent = 'That code was rejected — it must match AGENT_API_KEY exactly.';
   }
 };
 
@@ -298,7 +327,7 @@ $('#lockForm').onsubmit = async (e) => {
   try {
     const health = await (await fetch('/health')).json();
     $('#chipBrain span').textContent = health.brain || 'core';
-    $('#dockStatus').textContent = `${health.model || 'jax-nova-1'} · ${health.storage || ''}`;
+    $('#dockStatus').textContent = `${health.model || 'jax-nova-1'} · ${health.memory_backend || ''}`;
   } catch { $('#dockStatus').textContent = 'offline'; }
 })();
 $('#bootEnter').onclick = () => {
