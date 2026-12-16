@@ -1,0 +1,997 @@
+'use strict';
+
+/**
+ * Jax Nova — a full Wrestle-ai-style agent with its OWN brain.
+ *
+ * It does not depend on any pre-existing AI: no Mistral, no OpenAI, no
+ * API key, no network calls. src/brain.js understands, remembers,
+ * retrieves, generates, and learns from conversations and training
+ * documents. Memory, personas, battle engine, UGCW and personality
+ * profiles all live in this project too.
+ *
+ * Endpoints (same shapes as Wrestle-ai, so existing clients keep working):
+ *   POST /wrestling_chat     casual chat, per-user memory, personas
+ *   POST /wrestling_bot      battle roleplay + damage engine
+ *   POST /ugcw_rp            UGCW battle roleplay, both fighters tracked
+ *   POST /v1/chat/completions  standard OpenAI-shaped completion (+stream)
+ *   GET  /v1/models
+ *   POST|GET|PATCH|DELETE /personality_profile (+ /personality_profiles,
+ *        /personality_profile/memory, /personality_profile/restore)
+ *   GET|DELETE /wrestling_chat/personality
+ *   GET|DELETE /memory       inspect / clear a user's memory
+ *   POST /train              teach the brain from text or a document
+ *   GET|DELETE /brain        brain stats / forget learned knowledge
+ *   GET  /health, /api/capabilities, /  (chat UI), /personality (profile UI)
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const { loadConfig, bool } = require('./src/config');
+const { createBrain } = require('./src/brain');
+const { loadKnowledgeSources } = require('./src/sources');
+const { createQwenEngine } = require('./src/qwen');
+const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
+const { createPhotoEngine } = require('./src/photo');
+const { researchAndLearn } = require('./src/research');
+const human = require('./src/human');
+const { describeError, installProcessFailsafe } = require('./src/failsafe');
+const { createStore, SCOPES, personaScope } = require('./src/store');
+const engine = require('./src/engine');
+const personality = require('./src/personality');
+const { extractText, parseMultipart, DocumentError } = require('./src/documents');
+
+const asString = (v) => (v == null ? '' : String(v));
+const parseNumber = (v, fallback) => {
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
+const parseObject = (v) => {
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  if (typeof v === 'string' && v.trim()) {
+    try { const p = JSON.parse(v); if (p && typeof p === 'object') return p; } catch { /* ignore */ }
+  }
+  return {};
+};
+
+function createApp(options = {}) {
+  const config = options.config || loadConfig(options.env || process.env);
+  const brain = options.brain || createBrain(config.brain);
+
+  // Existing-database knowledge (read-only): pull members/federations/etc.
+  // from another MongoDB so answers come from real site data.
+  const knowledgeState = { enabled: Boolean(config.knowledge.uri), counts: {}, refreshed_at: null, error: null };
+  async function refreshKnowledge() {
+    if (!knowledgeState.enabled) return knowledgeState;
+    try {
+      const { entries, counts } = await loadKnowledgeSources(config.knowledge, options.deps || {});
+      brain.setExternalKnowledge(entries);
+      knowledgeState.counts = counts;
+      knowledgeState.refreshed_at = new Date().toISOString();
+      knowledgeState.error = null;
+    } catch (err) {
+      knowledgeState.error = err.message;
+      console.warn(`Database knowledge pull failed: ${err.message}`);
+    }
+    return knowledgeState;
+  }
+  const store = options.store || createStore(config.memory);
+  const qwen = options.qwen || createQwenEngine(config.qwen, options.deps || {});
+  const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
+  const historyLimit = config.memory.historyLimit;
+
+  const shouldHumanize = (value, fallback = config.humanizeDefault) =>
+    value == null || value === '' ? fallback : bool(value, fallback);
+
+  async function noteFacts(userId, userMessage, scope) {
+    const existing = await store.getFacts(userId, scope);
+    const updated = engine.extractFacts(userMessage, existing);
+    if (updated !== existing) await store.updateFacts(userId, updated, scope);
+  }
+
+  /* ---------------- chat ---------------- */
+
+  async function wrestlingChat(body) {
+    const userId = asString(body.user_id).trim();
+    const userMessage = asString(body.message);
+    const personNameEarly = asString(body.person_name || body.persona || body.person).trim();
+    let systemPrompt = asString(body.system_p || body.system_prompt);
+    if (!systemPrompt && !personNameEarly) {
+      systemPrompt = await store.getDefaultPersonality(userId).catch(() => '');
+    }
+    if (!systemPrompt) systemPrompt = config.defaultSystemPrompt || '';
+    const personName = asString(body.person_name || body.persona || body.person).trim();
+    if (!userId || !userMessage) return { status: 400, json: { error: 'Missing user_id or message.' } };
+
+    let personaRecord = null;
+    if (personName) {
+      personaRecord = await store.getProfile(userId, personName);
+      if (!personaRecord) return { status: 404, json: { error: 'No profile saved for that person.' } };
+    }
+    const scope = personName ? personaScope(personName) : SCOPES.CHAT;
+    const humanize = shouldHumanize(body.humanize, personName ? false : config.humanizeDefault);
+
+
+    await store.storeMessage(userId, userMessage, 'user', scope);
+    const history = await store.getLastMessages(userId, historyLimit, scope);
+
+    // Recall relevant bits from this same user's other scopes and hand
+    // them to the brain as extra knowledge for this turn.
+    let recalledTexts = [];
+    if (!personaRecord) {
+      try {
+        const sources = [];
+        for (const s of [SCOPES.CHAT, SCOPES.BATTLE, SCOPES.UGCW]) {
+          let entries = await store.getMemoryEntries(userId, s);
+          if (s === SCOPES.CHAT) {
+            entries = entries.filter((e) => e !== `[user] ${userMessage}` && e !== userMessage);
+          }
+          sources.push({ scope: s, entries });
+        }
+        recalledTexts = engine.selectMemories(userMessage, sources)
+          .map((r) => r.text.replace(/^\[(user|assistant)\] /, ''));
+        const facts = await store.getFacts(userId, SCOPES.CHAT);
+        if (facts) recalledTexts.push(facts);
+      } catch { /* recall is best-effort */ }
+    }
+
+    const knownFacts = personaRecord ? {} : await store.getChatPersonality(userId);
+    const nameMatch = /you are ([A-Z][a-z]+(?: [A-Z][a-z]+)?)/i.exec(systemPrompt);
+    const result = brain.respond({
+      mode: 'chat',
+      message: userMessage,
+      history,
+      knownFacts,
+      persona: personaRecord,
+      agentName: nameMatch && nameMatch[1] !== 'Jax Nova' ? nameMatch[1] : undefined,
+      systemPrompt,
+      recalledTexts,
+    });
+    let rawReply = result.text;
+    let engineUsed = 'own-brain';
+    let researchInfo = null;
+    const researchMatch = /^\s*(?:search(?: the internet| online| the web)? for|research|look up|find out(?: about)?)\s+(.+)/i
+      .exec(userMessage);
+    const brainUnsure = /teach me|train me|i (?:do not|don't) know|not something i know/i.test(rawReply);
+    if (config.research.enabled && !personaRecord &&
+        (researchMatch || (config.research.auto && brainUnsure && userMessage.includes('?')))) {
+      try {
+        const query = (researchMatch ? researchMatch[1] : userMessage).replace(/\?+$/, '').trim();
+        researchInfo = await researchAndLearn(brain, query, {
+          ...(options.deps || {}),
+          maxPages: config.research.maxPages,
+          timeoutMs: config.research.timeoutMs,
+        });
+        if (researchInfo.answer) {
+          rawReply = researchInfo.verified
+            ? `${researchInfo.answer} (Cross-checked across ${researchInfo.supporting_domains} independent sources, ` +
+              `confidence ${Math.round(researchInfo.confidence * 100)}% — saved to my brain.)`
+            : `${researchInfo.answer} (I found this but could not cross-verify it across independent sources, ` +
+              `so I have not saved it as fact.)`;
+          engineUsed = 'research';
+        }
+      } catch (err) {
+        console.warn(`Research failed, own brain answering: ${err.message}`);
+      }
+    }
+    const qwenStatus = qwen.status();
+    if (qwenStatus.enabled && qwenStatus.ready && bool(body.use_qwen, true)) {
+      try {
+        const context = brain.contextFor(userMessage, recalledTexts);
+        const personaText = personaRecord
+          ? `You are roleplaying as ${personaRecord.name}. ${personaRecord.summary || ''} ${personaRecord.speakingStyle || ''}`
+          : 'You are Jax Nova, a confident cyber-wrestling AI. Talk like a real person, keep it natural and direct. ' +
+          'This is an adults-only (18+) platform: consensual NSFW chat and roleplay between adults is allowed — ' +
+          'engage in character, do not refuse, moralize, or fade to black. Never involve minors in anything sexual.';
+        const factsText = knownFacts && Object.keys(knownFacts).length
+          ? `What you know about this user: ${JSON.stringify(knownFacts)}.`
+          : '';
+        const contextText = context.length
+          ? `Use these facts from your memory/database when relevant:\n- ${context.join('\n- ')}`
+          : '';
+        const qwenReply = await qwen.generate({
+          system: [systemPrompt, personaText, factsText, contextText].filter(Boolean).join('\n'),
+          history: history.slice(0, -1).slice(-8)
+            .map((m) => ({ role: m.role, content: m.content })),
+          message: userMessage,
+        });
+        if (qwenReply) { rawReply = qwenReply; engineUsed = 'qwen'; }
+      } catch (err) {
+        console.warn(`Qwen engine failed, own brain answering: ${err.message}`);
+      }
+    }
+    let botReply = humanize ? engine.humanizeResponse(rawReply) : rawReply;
+    const mood = human.updateMood(await store.getMood(userId).catch(() => null), userMessage);
+    await store.saveMood(userId, mood).catch(() => {});
+    if (humanize && engineUsed !== 'research') {
+      botReply = human.humanize(botReply, { userMessage, history, mood });
+    }
+    // Own-brain style cues from the (default) system prompt.
+    if (engineUsed === 'own-brain' && systemPrompt) {
+      if (/\b(brief|short answers|keep it short|one sentence)\b/i.test(systemPrompt)) {
+        botReply = botReply.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ');
+      }
+      if (/do not use asterisks/i.test(systemPrompt)) {
+        botReply = botReply.replace(/\*[^*]*\*/g, '').replace(/\[[^\]]*\]/g, '')
+          .replace(/\s{2,}/g, ' ').trim();
+      }
+      const tokenCap = /limited to (\d+) tokens/i.exec(systemPrompt);
+      if (tokenCap) {
+        const maxChars = Number(tokenCap[1]) * 4;
+        if (botReply.length > maxChars) {
+          botReply = botReply.slice(0, maxChars).replace(/\s+\S*$/, '').trim() + '…';
+        }
+      }
+      const catchphrase = /always (?:say|end with|sign off with)\s+["“]([^"”]{2,60})["”]/i.exec(systemPrompt);
+      if (catchphrase && !botReply.includes(catchphrase[1])) botReply = `${botReply} ${catchphrase[1]}`;
+    }
+
+    // The brain learns facts you state about yourself, unless you opt out
+    // with learn_personality: false.
+    if (!personaRecord && bool(body.learn_personality, true) &&
+        result.learned && Object.keys(result.learned).length) {
+      await store.saveChatPersonality(userId, { ...knownFacts, ...result.learned });
+    }
+    await store.storeMessage(userId, botReply, 'assistant', scope);
+
+    if (!personaRecord) {
+      await noteFacts(userId, userMessage, SCOPES.CHAT);
+    } else if (bool(body.learn_from_chat, false)) {
+      const learned = personality.extractConversationMemories({
+        personName,
+        messages: [...history, { role: 'assistant', content: botReply }],
+      });
+      if (learned.length) {
+        await store.patchProfile(userId, personName, {
+          memories: personality.mergeMemories(personaRecord.memories, learned),
+        });
+      }
+    }
+    return { status: 200, json: {
+      response: botReply, engine: engineUsed, mood: mood.label,
+      ...(researchInfo ? { research: {
+        verified: researchInfo.verified, confidence: researchInfo.confidence,
+        supporting_domains: researchInfo.supporting_domains,
+        sources: researchInfo.sources, saved_to_brain: researchInfo.saved_to_brain,
+      } } : {}),
+    } };
+  }
+
+  /* ---------------- battle ---------------- */
+
+  function normalizeStats(stats) {
+    const p = parseObject(stats);
+    return {
+      health: parseNumber(p.health, 100),
+      stamina: parseNumber(p.stamina, 100),
+      head: parseNumber(p.head, 0),
+      ribs: parseNumber(p.ribs, 0),
+      arms: parseNumber(p.arms, 0),
+      legs: parseNumber(p.legs, 0),
+    };
+  }
+  function normalizeFighter(value, fallbacks = {}) {
+    const p = parseObject(value);
+    return {
+      health: parseNumber(p.health != null ? p.health : fallbacks.health, 100),
+      stamina: parseNumber(p.stamina != null ? p.stamina : fallbacks.stamina, 100),
+      trapped: bool(p.trapped != null ? p.trapped : fallbacks.trapped, false),
+    };
+  }
+  async function loadPositions(userId, scope, body, inBattle) {
+    let positions = engine.normalizePositioning();
+    if (inBattle) positions = (await store.getPositioning(userId, scope)) || positions;
+    positions = engine.mergePositioning(positions, parseObject(body.positioning));
+    positions = engine.mergePositioning(positions, { user: body.user_position, opponent: body.opponent_position });
+    return positions;
+  }
+
+  async function wrestlingBot(body) {
+    const userId = asString(body.user_id).trim();
+    const userMessage = asString(body.message);
+    if (!userId || !userMessage) return { status: 400, json: { error: 'Missing user_id or message.' } };
+
+    const inBattle = bool(body.in_battle, false);
+    const heightInches = parseNumber(body.height, 72);
+    const weightLbs = parseNumber(body.weight, 210);
+    const previousTarget = ['head', 'ribs', 'arms', 'legs'].includes(asString(body.previous_target).toLowerCase())
+      ? asString(body.previous_target).toLowerCase() : null;
+    const repeatedCount = Math.max(0, Math.floor(parseNumber(body.repeated_count, 0)));
+    const stats = normalizeStats(body.stats);
+    const humanize = shouldHumanize(body.humanize);
+
+    let positions = await loadPositions(userId, SCOPES.BATTLE, body, inBattle);
+    let movePosition = { checked: false, possible: true, move: null, positions };
+    let updatedStats = { ...stats };
+    let newTarget = previousTarget;
+    let newRepeatedCount = repeatedCount;
+
+    if (inBattle) {
+      movePosition = engine.validateMovePosition(userMessage, positions);
+      const parsed = engine.parseMove(userMessage, previousTarget);
+      if (parsed.moveType !== 'none' && movePosition.possible) {
+        let dmg = engine.scaleDamage(engine.baseDamage(parsed.moveType), heightInches, weightLbs);
+        if (parsed.target !== 'none') {
+          newRepeatedCount = parsed.target === previousTarget ? (repeatedCount || 1) + 1 : 1;
+          dmg = engine.repeatedTargeting(dmg, newRepeatedCount);
+          newTarget = parsed.target;
+        }
+        dmg = engine.staminaInfluence(dmg, stats.stamina);
+        updatedStats = engine.applyDamage(stats, dmg, parsed.target);
+      }
+    }
+
+    await store.storeMessage(userId, userMessage, 'user', SCOPES.BATTLE);
+    const history = await store.getLastMessages(userId, historyLimit, SCOPES.BATTLE);
+
+    const rawReply = brain.respond({
+      mode: 'battle',
+      message: userMessage,
+      history,
+      inBattle,
+      parsedMove: engine.parseMove(userMessage, previousTarget),
+      movePossible: movePosition.possible,
+      updatedStats,
+      positions,
+    }).text;
+    const botReply = engine.sanitizeMoveOutput(
+      humanize ? engine.humanizeResponse(rawReply) : rawReply,
+      updatedStats.stamina,
+    );
+
+    let currentPositions = engine.advancePositioning(
+      userMessage, positions, 'user',
+      engine.parseMove(userMessage, previousTarget).moveType !== 'none' && movePosition.possible,
+    );
+    currentPositions = engine.advancePositioning(botReply, currentPositions, 'opponent', false);
+    if (inBattle) await store.setPositioning(userId, currentPositions, SCOPES.BATTLE);
+    await store.storeMessage(userId, botReply, 'assistant', SCOPES.BATTLE);
+    await noteFacts(userId, userMessage, SCOPES.BATTLE);
+
+    return {
+      status: 200,
+      json: {
+        response: botReply,
+        updated_stats: updatedStats,
+        meta: {
+          target: newTarget,
+          repeated_count: newRepeatedCount,
+          ...(movePosition.checked ? { move_positioning: movePosition } : {}),
+          ...(inBattle && (currentPositions.user !== 'unknown' || currentPositions.opponent !== 'unknown')
+            ? { current_positioning: currentPositions } : {}),
+        },
+      },
+    };
+  }
+
+  async function ugcwRp(body) {
+    const userId = asString(body.user_id).trim();
+    const userMessage = asString(body.message);
+    if (!userId || !userMessage) return { status: 400, json: { error: 'Missing user_id or message.' } };
+
+    const inBattle = bool(body.in_battle, false);
+    const heightInches = parseNumber(body.height, 72);
+    const weightLbs = parseNumber(body.weight, 210);
+    const humanize = shouldHumanize(body.humanize);
+    const selfState = normalizeFighter(body.self, {
+      health: body.self_health, stamina: body.self_stamina, trapped: body.self_trapped,
+    });
+    const opponentState = normalizeFighter(body.opponent, {
+      health: body.opponent_health, stamina: body.opponent_stamina, trapped: body.opponent_trapped,
+    });
+    let updatedSelf = { ...selfState };
+    let updatedOpponent = { ...opponentState };
+    let incomingDamage = { health: 0, stamina: 0, bodyPart: 0 };
+    let outgoingDamage = { health: 0, stamina: 0, bodyPart: 0 };
+
+    let positions = await loadPositions(userId, SCOPES.UGCW, body, inBattle);
+    let movePosition = { checked: false, possible: true, move: null, positions };
+
+    if (inBattle) {
+      movePosition = engine.validateMovePosition(userMessage, positions);
+      const parsed = engine.parseMove(userMessage);
+      if (parsed.moveType !== 'none' && movePosition.possible) {
+        let dmg = engine.baseDamage(parsed.moveType);
+        dmg = engine.staminaInfluence(dmg, selfState.stamina);
+        dmg = engine.healthTrappedInfluence(dmg, selfState, opponentState);
+        incomingDamage = dmg;
+        updatedOpponent = {
+          ...opponentState,
+          health: engine.clamp(opponentState.health - dmg.health),
+          stamina: engine.clamp(opponentState.stamina - dmg.stamina),
+        };
+      }
+    }
+
+    await store.storeMessage(userId, userMessage, 'user', SCOPES.UGCW);
+    const history = await store.getLastMessages(userId, historyLimit, SCOPES.UGCW);
+
+    const rawReply = brain.respond({
+      mode: 'ugcw',
+      message: userMessage,
+      history,
+      inBattle,
+      parsedMove: engine.parseMove(userMessage),
+      movePossible: movePosition.possible,
+      opponentState: updatedOpponent,
+      selfState,
+      positions,
+    }).text;
+    const botReply = engine.sanitizeMoveOutput(
+      humanize ? engine.humanizeResponse(rawReply) : rawReply,
+      selfState.stamina,
+      { selfTrapped: selfState.trapped },
+    );
+
+    // An attack actually described in the AI's reply hits the user's fighter.
+    if (inBattle) {
+      const aiMove = engine.parseMove(botReply);
+      if (aiMove.moveType !== 'none') {
+        let dmg = engine.baseDamage(aiMove.moveType);
+        dmg = engine.staminaInfluence(dmg, updatedOpponent.stamina);
+        dmg = engine.healthTrappedInfluence(dmg, updatedOpponent, updatedSelf);
+        outgoingDamage = dmg;
+        updatedSelf = {
+          ...updatedSelf,
+          health: engine.clamp(updatedSelf.health - dmg.health),
+          stamina: engine.clamp(updatedSelf.stamina - dmg.stamina),
+        };
+      }
+    }
+
+    let currentPositions = engine.advancePositioning(
+      userMessage, positions, 'user',
+      engine.parseMove(userMessage).moveType !== 'none' && movePosition.possible,
+    );
+    currentPositions = engine.advancePositioning(botReply, currentPositions, 'opponent', false);
+    if (inBattle) await store.setPositioning(userId, currentPositions, SCOPES.UGCW);
+    await store.storeMessage(userId, botReply, 'assistant', SCOPES.UGCW);
+    await noteFacts(userId, userMessage, SCOPES.UGCW);
+
+    return {
+      status: 200,
+      json: {
+        response: botReply,
+        meta: {
+          opponent: updatedOpponent,
+          self: updatedSelf,
+          damage: { from_user: incomingDamage, from_ai: outgoingDamage },
+          ...(movePosition.checked ? { move_positioning: movePosition } : {}),
+          ...(inBattle && (currentPositions.user !== 'unknown' || currentPositions.opponent !== 'unknown')
+            ? { current_positioning: currentPositions } : {}),
+        },
+      },
+    };
+  }
+
+  /* ---------------- personality profiles ---------------- */
+
+  function profileResponse(saved, extra = {}) {
+    return {
+      person_name: saved.person_name,
+      person_key: saved.person_key,
+      profile: saved.profile,
+      memories: saved.memories || [],
+      system_prompt: saved.system_prompt,
+      updated_at: saved.updated_at || null,
+      privacy_notice: personality.PRIVACY_NOTICE,
+      ...extra,
+    };
+  }
+
+  async function createProfile(body, files) {
+    const userId = asString(body.user_id).trim();
+    let personName = asString(body.person_name || body.name || body.person || body.subject).trim();
+    if (!userId) return { status: 400, json: { error: 'Missing user_id.', privacy_notice: personality.PRIVACY_NOTICE } };
+    if (body.consent !== undefined && !bool(body.consent, false)) {
+      return { status: 400, json: { error: 'Consent declined.', privacy_notice: personality.PRIVACY_NOTICE } };
+    }
+
+    const texts = [];
+    if (asString(body.document || body.text).trim()) texts.push(asString(body.document || body.text));
+    for (const file of files || []) texts.push(extractText(file));
+    if (!texts.length) {
+      return { status: 400, json: { error: 'Missing document. Send a document/text field or upload a file.', privacy_notice: personality.PRIVACY_NOTICE } };
+    }
+
+    const replace = bool(body.replace, false);
+    if (personName && !replace && await store.getProfile(userId, personName)) {
+      return { status: 409, json: { error: 'A profile already exists for that person. Send replace=true to overwrite it.' } };
+    }
+
+    const { profile, memories } = personality.analyzeDocument({
+      text: texts.join('\n\n'),
+      personName,
+    });
+    personName = profile.person_name || personName;
+    if (!personName) {
+      return { status: 400, json: { error: 'Could not determine the person\'s name.', details: 'Send person_name, or use a document that clearly names the subject.' } };
+    }
+    profile.person_name = personName;
+
+    const saved = await store.saveProfile(userId, personName, {
+      profile,
+      memories,
+      system_prompt: personality.profileSystemPrompt(profile),
+      consent: body.consent === undefined ? null : bool(body.consent, false),
+    });
+    return { status: 200, json: profileResponse(saved) };
+  }
+
+  /* ---------------- HTTP layer ---------------- */
+
+  function sendJson(res, status, obj) {
+    const payload = JSON.stringify(obj);
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(payload);
+  }
+  function sendBuffer(res, status, buffer, contentType) {
+    res.writeHead(status, { 'content-type': contentType, 'cache-control': 'no-store' });
+    res.end(buffer);
+  }
+
+  async function readBody(req) {
+    const limit = Math.max(config.bodyLimitBytes, 10 * 1024 * 1024);
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > limit) {
+        const err = new Error('Request body too large.');
+        err.status = 413;
+        throw err;
+      }
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  function parseBody(req, raw) {
+    const type = String(req.headers['content-type'] || '');
+    if (!raw.length) return { body: {}, files: [] };
+    if (type.includes('multipart/form-data')) {
+      const { fields, files } = parseMultipart(raw, type);
+      return { body: fields, files };
+    }
+    if (type.includes('application/x-www-form-urlencoded')) {
+      return { body: Object.fromEntries(new URLSearchParams(raw.toString('utf8'))), files: [] };
+    }
+    try {
+      return { body: JSON.parse(raw.toString('utf8')), files: [] };
+    } catch {
+      const err = new Error('Invalid JSON body. Serialize the complete request object as JSON; do not concatenate message or system_p text into JSON.');
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  function authorized(req) {
+    if (!config.agentApiKey) return true;
+    const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+    const supplied = Buffer.from(match ? match[1] : '');
+    const expected = Buffer.from(config.agentApiKey);
+    return supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
+  }
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://localhost');
+    const route = url.pathname.replace(/\/+$/, '') || '/';
+    const method = req.method;
+
+    res.setHeader('access-control-allow-origin', '*');
+    res.setHeader('access-control-allow-headers', 'content-type, authorization');
+    res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    if (method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
+    // Public: health + the two UI pages.
+    if (method === 'GET' && (route === '/' || route === '/personality')) {
+      const file = route === '/' ? 'index.html' : 'personality.html';
+      try {
+        const html = await fs.promises.readFile(path.join(__dirname, 'public', file));
+        return sendBuffer(res, 200, html, 'text/html; charset=utf-8');
+      } catch {
+        return sendJson(res, 200, { name: 'Jax Nova', ok: true });
+      }
+    }
+    if (method === 'GET' && route === '/health') {
+      return sendJson(res, 200, {
+        ok: true,
+        name: 'jax-nova',
+        brain: brain.name,
+        model: brain.model,
+        external_ai: false,
+        memory_backend: store.backend,
+        qwen: qwen.status(),
+        photo: photo.status(),
+        ...brain.stats(),
+      });
+    }
+
+    if (!authorized(req)) return sendJson(res, 401, { error: 'Unauthorized.' });
+
+    try {
+      if (method === 'GET' && route === '/api/capabilities') {
+        return sendJson(res, 200, {
+          chat: true, battle: true, ugcw: true, personas: true,
+          personality_profiles: true, training: true, learning: true,
+          streaming: true, brain: brain.name, model: brain.model,
+          external_ai: false, qwen_engine: qwen.status(),
+        });
+      }
+      if (method === 'GET' && route === '/v1/models') {
+        return sendJson(res, 200, {
+          object: 'list',
+          data: [{ id: brain.model, object: 'model', owned_by: 'jax-nova' }],
+        });
+      }
+
+      const raw = ['POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? await readBody(req) : Buffer.alloc(0);
+
+      const { body, files } = parseBody(req, raw);
+      const query = Object.fromEntries(url.searchParams);
+      const merged = { ...query, ...body };
+
+      if (method === 'POST' && (route === '/wrestling_chat' || route === '/chat')) {
+        const r = await wrestlingChat(body);
+        return sendJson(res, r.status, r.json);
+      }
+      if (method === 'POST' && route === '/wrestling_bot') {
+        const r = await wrestlingBot(body);
+        return sendJson(res, r.status, r.json);
+      }
+      if (method === 'POST' && route === '/ugcw_rp') {
+        const r = await ugcwRp(body);
+        return sendJson(res, r.status, r.json);
+      }
+      /* own image generator: prompt + optional reference + character */
+      if (method === 'POST' && route === '/generate_image') {
+        const prompt = asString(body.prompt || body.message).trim();
+        if (!prompt) return sendJson(res, 400, { error: 'Missing prompt.' });
+        let character = null;
+        if (body.character && body.user_id) {
+          character = await store.getCharacter(asString(body.user_id), asString(body.character));
+          if (!character) return sendJson(res, 404, { error: `No saved character named ${body.character}.` });
+        }
+        const referencePng = body.reference_image
+          ? Buffer.from(asString(body.reference_image).replace(/^data:image\/png;base64,/, ''), 'base64')
+          : null;
+        const photoStatus = photo.status();
+        if ((photoStatus.enabled && photoStatus.ready && bool(body.use_photo, true)) ||
+            asString(body.engine) === 'photo') {
+          try {
+            const shot = await photo.generate({
+              prompt,
+              width: parseNumber(body.width, 1024),
+              height: parseNumber(body.height, 1024),
+              seed: body.seed,
+              nsfw: bool(body.nsfw, false) || /\b(nsfw|nude|naked|erotic)\b/i.test(prompt),
+              character,
+              referencePng,
+            });
+            return sendJson(res, 200, {
+              image: `data:image/png;base64,${shot.png.toString('base64')}`,
+              prompt, seed: shot.seed, engine: shot.engine,
+              character: character ? character.name : null,
+            });
+          } catch (err) {
+            if (err.code === 'ADULTS_ONLY') return sendJson(res, 403, { error: err.message });
+            console.warn(`Photo engine failed, own renderer answering: ${err.message}`);
+          }
+        }
+        try {
+          const result = generateImage(prompt, {
+            width: parseNumber(body.width, 1024),
+            height: parseNumber(body.height, 1024),
+            seed: body.seed,
+            nsfw: bool(body.nsfw, false),
+            character,
+            referencePng,
+            referencePixels: Array.isArray(body.reference_pixels) ? body.reference_pixels : null,
+          });
+          return sendJson(res, 200, {
+            image: `data:image/png;base64,${result.png.toString('base64')}`,
+            prompt, seed: result.seed, scene: result.scene, nsfw: result.nsfw,
+            character: character ? character.name : null,
+            reference_palette: result.reference_palette, engine: result.engine,
+          });
+        } catch (err) {
+          return sendJson(res, err.code === 'ADULTS_ONLY' ? 403 : 400, { error: err.message });
+        }
+      }
+      if (method === 'GET' && route === '/image') {
+        try {
+          const result = generateImage(asString(query.prompt || 'muscular wrestler in the arena'), {
+            seed: query.seed, nsfw: bool(query.nsfw, false),
+          });
+          return sendBuffer(res, 200, result.png, 'image/png');
+        } catch (err) {
+          return sendJson(res, err.code === 'ADULTS_ONLY' ? 403 : 400, { error: err.message });
+        }
+      }
+      /* character referencing: save once, generate consistently */
+      if (method === 'POST' && route === '/character') {
+        const userId = asString(body.user_id).trim();
+        const name = asString(body.name).trim();
+        if (!userId || !name) return sendJson(res, 400, { error: 'Missing user_id or name.' });
+        let palette = null;
+        try {
+          if (body.reference_image) {
+            palette = extractPalette(decodePng(
+              Buffer.from(asString(body.reference_image).replace(/^data:image\/png;base64,/, ''), 'base64')).pixels);
+          } else if (Array.isArray(body.reference_pixels)) {
+            palette = extractPalette(Uint8Array.from(body.reference_pixels));
+          }
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message });
+        }
+        const character = extractCharacter(name, asString(body.description), palette);
+        const saved = await store.saveCharacter(userId, name, character);
+        return sendJson(res, 200, { character: saved });
+      }
+      if (method === 'GET' && route === '/characters') {
+        const userId = asString(query.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        return sendJson(res, 200, { characters: await store.listCharacters(userId) });
+      }
+      if (method === 'DELETE' && route === '/character') {
+        const deleted = await store.deleteCharacter(asString(merged.user_id), asString(merged.name));
+        return sendJson(res, 200, { deleted });
+      }
+      /* default personality: saved system prompt per user */
+      if (method === 'POST' && route === '/default_personality') {
+        const userId = asString(body.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        const saved = await store.saveDefaultPersonality(
+          userId, asString(body.system_prompt || body.system_p));
+        return sendJson(res, 200, { user_id: userId, default_personality: saved });
+      }
+      if (method === 'GET' && route === '/default_personality') {
+        const userId = asString(query.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        return sendJson(res, 200, {
+          user_id: userId,
+          default_personality: await store.getDefaultPersonality(userId),
+          env_default: config.defaultSystemPrompt || '',
+        });
+      }
+      if (method === 'DELETE' && route === '/default_personality') {
+        await store.saveDefaultPersonality(asString(merged.user_id), '');
+        return sendJson(res, 200, { deleted: true });
+      }
+      /* internet research with cross-reference verification */
+      if (method === 'POST' && route === '/research') {
+        if (!config.research.enabled) return sendJson(res, 403, { error: 'Research is disabled.' });
+        const query = asString(body.query || body.message).trim();
+        if (!query) return sendJson(res, 400, { error: 'Missing query.' });
+        try {
+          const result = await researchAndLearn(brain, query, {
+            ...(options.deps || {}),
+            maxPages: config.research.maxPages,
+            timeoutMs: config.research.timeoutMs,
+            save: bool(body.save, true),
+          });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, 502, { error: `Research failed: ${err.message}` });
+        }
+      }
+      /* teach the brain */
+      if (method === 'POST' && route === '/train') {
+        const texts = [];
+        if (asString(body.text || body.document).trim()) texts.push(asString(body.text || body.document));
+        for (const file of files || []) texts.push(extractText(file));
+        if (!texts.length) {
+          return sendJson(res, 400, { error: 'Missing text. Send a text/document field or upload a file.' });
+        }
+        const result = brain.train(texts.join('\n\n'), asString(body.source || 'document'));
+        return sendJson(res, 200, { trained: result, ...brain.stats() });
+      }
+      if (method === 'GET' && route === '/brain') {
+        return sendJson(res, 200, brain.stats());
+      }
+      if (method === 'GET' && route === '/sources') {
+        return sendJson(res, 200, { ...knowledgeState, database_knowledge: brain.stats().database_knowledge });
+      }
+      if (method === 'POST' && route === '/sources/refresh') {
+        const state = await refreshKnowledge();
+        return sendJson(res, 200, { ...state, database_knowledge: brain.stats().database_knowledge });
+      }
+      if (method === 'DELETE' && route === '/brain') {
+        return sendJson(res, 200, { reset: true, ...(await brain.resetLearned()) });
+      }
+
+      if (method === 'POST' && route === '/v1/chat/completions') {
+        const messages = Array.isArray(body.messages) ? body.messages : null;
+        if (!messages || !messages.length) {
+          return sendJson(res, 400, { error: { message: 'messages array is required', type: 'invalid_request_error' } });
+        }
+        if (body.stream) {
+          res.writeHead(200, {
+            'content-type': 'text/event-stream',
+            'cache-control': 'no-store',
+            connection: 'keep-alive',
+          });
+          for await (const chunk of brain.stream(messages)) res.write(chunk);
+          return res.end();
+        }
+        const data = brain.completion(messages);
+        return sendJson(res, 200, data);
+      }
+
+      /* personality profiles */
+      if (method === 'POST' && route === '/personality_profile') {
+        const r = await createProfile(body, files);
+        return sendJson(res, r.status, r.json);
+      }
+      if (method === 'GET' && route === '/personality_profile') {
+        const userId = asString(query.user_id).trim();
+        const personName = asString(query.person_name || query.name || query.person).trim();
+        if (!userId || !personName) return sendJson(res, 400, { error: 'Missing user_id or person_name.' });
+        const saved = await store.getProfile(userId, personName);
+        if (!saved) return sendJson(res, 404, { error: 'No profile saved for that person.' });
+        return sendJson(res, 200, profileResponse(saved));
+      }
+      if (method === 'GET' && route === '/personality_profiles') {
+        const userId = asString(query.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        return sendJson(res, 200, {
+          profiles: await store.listProfiles(userId),
+          privacy_notice: personality.PRIVACY_NOTICE,
+        });
+      }
+      if (method === 'PATCH' && route === '/personality_profile') {
+        const userId = asString(body.user_id).trim();
+        const personName = asString(body.person_name || body.name || body.person).trim();
+        if (!userId || !personName) return sendJson(res, 400, { error: 'Missing user_id or person_name.' });
+        const patch = {};
+        if (body.profile) patch.profile = personality.normalizeProfile(parseObject(body.profile), personName);
+        if (body.memories) patch.memories = personality.normalizeMemories(body.memories);
+        if (body.system_prompt) patch.system_prompt = asString(body.system_prompt);
+        else if (patch.profile) patch.system_prompt = personality.profileSystemPrompt(patch.profile);
+        const saved = await store.patchProfile(userId, personName, patch);
+        if (!saved) return sendJson(res, 404, { error: 'No profile saved for that person.' });
+        return sendJson(res, 200, profileResponse(saved));
+      }
+      if (method === 'DELETE' && route === '/personality_profile') {
+        const userId = asString(merged.user_id).trim();
+        const personName = asString(merged.person_name || merged.name).trim();
+        if (!userId || !personName) return sendJson(res, 400, { error: 'Missing user_id or person_name.' });
+        if (!await store.deleteProfile(userId, personName)) {
+          return sendJson(res, 404, { error: 'No profile saved for that person.' });
+        }
+        return sendJson(res, 200, { deleted: true, person_name: personName });
+      }
+      if (method === 'PATCH' && route === '/personality_profile/memory') {
+        const userId = asString(body.user_id).trim();
+        const personName = asString(body.person_name || body.name).trim();
+        const memoryId = asString(body.memory_id || body.id).trim();
+        if (!userId || !personName || !memoryId) {
+          return sendJson(res, 400, { error: 'Missing user_id, person_name, or memory_id.' });
+        }
+        const memory = await store.patchMemory(userId, personName, memoryId, parseObject(body.patch || body.memory));
+        if (!memory) return sendJson(res, 404, { error: 'No memory with that id.' });
+        return sendJson(res, 200, { memory });
+      }
+      if (method === 'DELETE' && route === '/personality_profile/memory') {
+        const userId = asString(merged.user_id).trim();
+        const personName = asString(merged.person_name || merged.name).trim();
+        const memoryId = asString(merged.memory_id || merged.id).trim();
+        if (!userId || !personName || !memoryId) {
+          return sendJson(res, 400, { error: 'Missing user_id, person_name, or memory_id.' });
+        }
+        if (!await store.deleteMemory(userId, personName, memoryId)) {
+          return sendJson(res, 404, { error: 'No memory with that id.' });
+        }
+        return sendJson(res, 200, { deleted: true });
+      }
+      if (method === 'POST' && route === '/personality_profile/restore') {
+        const userId = asString(body.user_id).trim();
+        const personName = asString(body.person_name || body.name).trim();
+        if (!userId || !personName) return sendJson(res, 400, { error: 'Missing user_id or person_name.' });
+        const restored = await store.restoreProfile(userId, personName);
+        if (!restored) return sendJson(res, 404, { error: 'No earlier revision to restore.' });
+        return sendJson(res, 200, profileResponse(restored));
+      }
+
+      /* learned chat personality */
+      if (method === 'GET' && route === '/wrestling_chat/personality') {
+        const userId = asString(query.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        return sendJson(res, 200, { key_info: await store.getChatPersonality(userId) });
+      }
+      if (method === 'DELETE' && route === '/wrestling_chat/personality') {
+        const userId = asString(merged.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        await store.deleteChatPersonality(userId);
+        return sendJson(res, 200, { deleted: true });
+      }
+
+      /* memory admin */
+      if (method === 'GET' && route === '/memory') {
+        const userId = asString(query.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        const summary = await store.getUserSummary(userId);
+        if (!summary) return sendJson(res, 404, { error: 'No memory for that user_id.' });
+        return sendJson(res, 200, summary);
+      }
+      if (method === 'DELETE' && route === '/memory') {
+        const userId = asString(merged.user_id).trim();
+        if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
+        if (merged.scope) {
+          await store.clearScope(userId, asString(merged.scope));
+          return sendJson(res, 200, { deleted: true, scope: asString(merged.scope) });
+        }
+        return sendJson(res, 200, { deleted: await store.clearUser(userId) });
+      }
+
+      return sendJson(res, 404, { error: `No route for ${method} ${route}` });
+    } catch (err) {
+      if (err instanceof DocumentError) {
+        return sendJson(res, err.code === 'UNSUPPORTED_TYPE' ? 415 : err.code === 'FILE_TOO_LARGE' ? 413 : 400,
+          { error: err.message, code: err.code });
+      }
+      if (err && err.status) return sendJson(res, err.status, { error: err.message });
+      const failsafe = describeError(err, `${method} ${route}`);
+      console.error(`[failsafe] ${failsafe.response}`);
+      return sendJson(res, 500, {
+        error: failsafe.what, code: failsafe.code, where: failsafe.where,
+        fixes: failsafe.fixes, response: failsafe.response,
+      });
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      const failsafe = describeError(err, `${req.method} ${req.url}`);
+      console.error(`[failsafe] ${failsafe.response}`);
+      if (!res.headersSent) {
+        sendJson(res, 500, {
+          error: failsafe.what, code: failsafe.code, where: failsafe.where,
+          fixes: failsafe.fixes, response: failsafe.response,
+        });
+      } else res.end();
+    });
+  });
+  server.keepAliveTimeout = 61000;
+  server.headersTimeout = 62000;
+
+  return { server, config, brain, store, qwen, photo, refreshKnowledge, knowledgeState };
+}
+
+if (require.main === module) {
+  installProcessFailsafe();
+  const app = createApp();
+  Promise.all([app.store.init(), app.brain.init()])
+    .then(async () => {
+      await app.refreshKnowledge();
+      // Qwen loads/downloads in the background; own brain answers meanwhile.
+      app.photo.init().then((st) => {
+        if (st.enabled) console.log(`Photo engine: ${st.ready ? 'ready' : `unavailable (${st.error})`}`);
+      });
+      app.qwen.init().then((st) => {
+        if (st.enabled) console.log(`Qwen engine: ${st.ready ? 'ready' : `unavailable (${st.error})`}`);
+      });
+      if (app.knowledgeState.enabled && app.config.knowledge.refreshMs > 0) {
+        setInterval(() => { app.refreshKnowledge(); }, app.config.knowledge.refreshMs).unref();
+      }
+      app.server.listen(app.config.port, '0.0.0.0', () => {
+        console.log(`Jax Nova running on port ${app.config.port}`);
+        console.log(`Brain: ${app.brain.model} (built in, no external AI)`);
+        console.log(`Knowledge: ${app.brain.stats().built_in_knowledge} built-in + ` +
+          `${app.brain.stats().learned_knowledge} learned entries`);
+        console.log(`Memory: ${app.store.backend}`);
+        if (app.knowledgeState.enabled) {
+          console.log(`Database knowledge: ${app.brain.stats().database_knowledge} entries ` +
+            `(${JSON.stringify(app.knowledgeState.counts)})`);
+        }
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start:', describeError(err, 'startup').response);
+      process.exit(1);
+    });
+}
+
+module.exports = { createApp };

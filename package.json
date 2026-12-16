@@ -1,0 +1,19 @@
+{
+  "name": "jax-nova",
+  "version": "2.0.0",
+  "description": "Jax Nova: an AI with its own brain (chat, battle, UGCW, personas, memory, training, database knowledge) plus an optional local Qwen engine. No external AI service.",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "optionalDependencies": {
+    "mongodb": "^6.21.0",
+    "node-llama-cpp": "^3.22.4"
+  }
+}

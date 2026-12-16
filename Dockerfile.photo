@@ -1,0 +1,25 @@
+# Jax Nova with the optional FLUX photo engine (stable-diffusion.cpp).
+# Build:  docker build -f Dockerfile.photo -t jax-nova-photo .
+# Run:    docker run -e PHOTO_ENABLED=true -e PORT=8080 \
+#           -v jax-models:/app/data -p 8080:8080 jax-nova-photo
+# First boot downloads ~9.8 GB of model files to /app/data/models/flux.
+# CPU generation takes minutes per image; a GPU host is far happier.
+# Without PHOTO_ENABLED this behaves exactly like the normal image.
+
+FROM debian:bookworm-slim AS sdbuild
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git cmake build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --recursive https://github.com/leejet/stable-diffusion.cpp /sd \
+    && cmake -S /sd -B /sd/build -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build /sd/build --config Release -j"$(nproc)" --target sd-cli
+
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json ./
+RUN npm install --omit=dev --ignore-scripts || true
+COPY . .
+COPY --from=sdbuild /sd/build/bin/sd-cli /usr/local/bin/sd-cli
+ENV PORT=8080 PHOTO_SD_BIN=sd-cli
+EXPOSE 8080
+CMD ["node", "server.js"]
