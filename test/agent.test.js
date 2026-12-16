@@ -1,0 +1,601 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+
+const { createApp } = require('../server');
+const { loadConfig } = require('../src/config');
+const { createBrain, extractUserFacts } = require('../src/brain');
+const { memoryStore } = require('../src/store');
+const engine = require('../src/engine');
+
+async function startApp(t, env = {}) {
+  const config = loadConfig({ BRAIN_FILE: '', ...env });
+  config.brain.file = null; // in-memory brain for tests
+  const app = createApp({ config, store: memoryStore(), brain: createBrain({ file: null }) });
+  await Promise.all([app.store.init(), app.brain.init()]);
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  t.after(() => app.server.close());
+  return { base, brain: app.brain };
+}
+
+const post = async (base, route, body, headers = {}) => {
+  const res = await fetch(base + route, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, json: await res.json().catch(() => ({})) };
+};
+
+test('health reports its own brain, no external AI', async (t) => {
+  const { base } = await startApp(t);
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.ok, true);
+  assert.equal(health.brain, 'jax-nova');
+  assert.equal(health.external_ai, false);
+  assert.ok(health.built_in_knowledge > 40);
+  const caps = await (await fetch(base + '/api/capabilities')).json();
+  assert.equal(caps.training, true);
+  assert.equal(caps.external_ai, false);
+});
+
+test('chat answers from built-in knowledge and does math', async (t) => {
+  const { base } = await startApp(t);
+  const suplex = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'what is a suplex?' });
+  assert.equal(suplex.status, 200);
+  assert.match(suplex.json.response, /suplex/i);
+  const math = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'what is 12 * 8 + 4?' });
+  assert.match(math.json.response, /100/);
+  const unknown = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'tell me about quantum computers' });
+  assert.match(unknown.json.response, /learn|teach|train/i);
+});
+
+test('brain learns facts about you and recalls them', async (t) => {
+  const { base } = await startApp(t);
+  const teach = await post(base, '/wrestling_chat', {
+    user_id: 'jj', message: 'my name is JJ and I live in Toronto',
+  });
+  assert.match(teach.json.response, /JJ/);
+  assert.match(teach.json.response, /Toronto/);
+  const recall = await post(base, '/wrestling_chat', { user_id: 'jj', message: "what's my name?" });
+  assert.match(recall.json.response, /JJ/);
+  const home = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'where do I live?' });
+  assert.match(home.json.response, /Toronto/);
+  const keyInfo = await (await fetch(base + '/wrestling_chat/personality?user_id=jj')).json();
+  assert.equal(keyInfo.key_info.name, 'JJ');
+  assert.equal(keyInfo.key_info.hometown, 'Toronto');
+});
+
+test('training teaches the brain new knowledge, reset forgets it', async (t) => {
+  const { base } = await startApp(t);
+  const trained = await post(base, '/train', {
+    text: 'Quantum computers use qubits that can exist in superposition, letting them explore many possibilities at once.',
+  });
+  assert.equal(trained.status, 200);
+  assert.ok(trained.json.learned_knowledge >= 1);
+  const answer = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'tell me about quantum computers' });
+  assert.match(answer.json.response, /qubits/i);
+  const stats = await (await fetch(base + '/brain')).json();
+  assert.ok(stats.trained_chars > 0);
+  const reset = await fetch(base + '/brain', { method: 'DELETE' });
+  assert.equal((await reset.json()).learned_knowledge, 0);
+  const forgotten = await post(base, '/wrestling_chat', { user_id: 'someone-else', message: 'tell me about quantum computers' });
+  assert.doesNotMatch(forgotten.json.response, /qubits/i);
+});
+
+test('wrestling_bot runs the damage engine and narrates itself', async (t) => {
+  const { base } = await startApp(t);
+  const r = await post(base, '/wrestling_bot', {
+    user_id: 'jj', message: 'I slam you down and stomp your ribs',
+    in_battle: true, height: 72, weight: 210,
+    stats: { health: 100, stamina: 100, head: 0, ribs: 0, arms: 0, legs: 0 },
+  });
+  assert.equal(r.status, 200);
+  assert.ok(r.json.updated_stats.health < 100);
+  assert.ok(r.json.updated_stats.ribs > 0);
+  assert.equal(r.json.meta.target, 'ribs');
+  assert.match(r.json.response, /your turn\.$/);
+  const talk = await post(base, '/wrestling_bot', {
+    user_id: 'jj', message: 'nice boots, champ', in_battle: true,
+    stats: r.json.updated_stats, previous_target: 'ribs', repeated_count: 1,
+  });
+  assert.equal(talk.json.updated_stats.health, r.json.updated_stats.health);
+});
+
+test('ugcw_rp damages both fighters', async (t) => {
+  const { base } = await startApp(t);
+  const r = await post(base, '/ugcw_rp', {
+    user_id: 'jj', message: 'I suplex you hard', in_battle: true,
+    self: { health: 100, stamina: 100, trapped: false },
+    opponent: { health: 100, stamina: 100, trapped: false },
+  });
+  assert.equal(r.status, 200);
+  assert.ok(r.json.meta.opponent.health < 100, 'user move hurt the AI fighter');
+  assert.ok(r.json.meta.self.health < 100, 'AI counter hurt the user fighter');
+  assert.ok(r.json.meta.damage.from_ai.health > 0);
+});
+
+test('personality profile lifecycle + persona chat (all local)', async (t) => {
+  const { base } = await startApp(t);
+  const created = await post(base, '/personality_profile', {
+    user_id: 'jj', person_name: 'Marcus',
+    document: 'Marcus is a cocky, loyal heavyweight wrestler from Toronto. ' +
+      'He likes steel chairs and loud crowds. He hates losing. ' +
+      'He won his first title in 2019. He always says "Come get some." His rival is Jax Nova.',
+  });
+  assert.equal(created.status, 200);
+  assert.equal(created.json.person_name, 'Marcus');
+  assert.ok(created.json.profile.traits.includes('cocky'));
+  assert.ok(created.json.memories.length >= 1);
+
+  const dupe = await post(base, '/personality_profile', {
+    user_id: 'jj', person_name: 'Marcus', document: 'again',
+  });
+  assert.equal(dupe.status, 409);
+
+  const chat = await post(base, '/wrestling_chat', {
+    user_id: 'jj', message: 'when did you win your first title?', person_name: 'Marcus',
+  });
+  assert.equal(chat.status, 200);
+  assert.match(chat.json.response, /2019/);
+
+  const who = await post(base, '/wrestling_chat', {
+    user_id: 'jj', message: 'who are you?', person_name: 'Marcus',
+  });
+  assert.match(who.json.response, /Marcus/);
+
+  const del = await fetch(base + '/personality_profile?user_id=jj&person_name=Marcus', { method: 'DELETE' });
+  assert.equal((await del.json()).deleted, true);
+  const gone = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'hi', person_name: 'Marcus' });
+  assert.equal(gone.status, 404);
+});
+
+test('chat-completions shape, streaming, and models — served by the brain', async (t) => {
+  const { base } = await startApp(t);
+  const r = await post(base, '/v1/chat/completions', {
+    messages: [{ role: 'user', content: 'what is a bearhug?' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.model, 'jax-nova-1');
+  assert.match(r.json.choices[0].message.content, /bearhug/i);
+
+  const streamRes = await fetch(base + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'hello there' }], stream: true }),
+  });
+  const text = await streamRes.text();
+  assert.match(text, /chat\.completion\.chunk/);
+  assert.match(text, /\[DONE\]/);
+
+  const models = await (await fetch(base + '/v1/models')).json();
+  assert.equal(models.data[0].id, 'jax-nova-1');
+});
+
+test('AGENT_API_KEY locks the API but not /health', async (t) => {
+  const { base } = await startApp(t, { AGENT_API_KEY: 'sekrit' });
+  assert.equal((await post(base, '/wrestling_chat', { user_id: 'jj', message: 'hi' })).status, 401);
+  const allowed = await post(base, '/wrestling_chat',
+    { user_id: 'jj', message: 'hi' }, { authorization: 'Bearer sekrit' });
+  assert.equal(allowed.status, 200);
+  assert.equal((await fetch(base + '/health')).status, 200);
+  // The bundled UI must be able to unlock itself, and every helper it
+  // calls must exist (addMsg was undefined, breaking image/personality).
+  for (const page of ['/', '/personality']) {
+    const html = await (await fetch(base + page)).text();
+    assert.match(html, /apiFetch/);
+    assert.match(html, /authorization.*Bearer/);
+    assert.doesNotMatch(html, /await fetch\('\//);
+  }
+  const index = await (await fetch(base + '/')).text();
+  assert.match(index, /const addMsg =/);
+});
+
+test('memory admin: inspect and clear', async (t) => {
+  const { base } = await startApp(t);
+  await post(base, '/wrestling_chat', { user_id: 'jj', message: 'hello there' });
+  const summary = await (await fetch(base + '/memory?user_id=jj')).json();
+  assert.equal(summary.scopes.chat.messages, 2);
+  const cleared = await fetch(base + '/memory?user_id=jj', { method: 'DELETE' });
+  assert.equal((await cleared.json()).deleted, true);
+  assert.equal((await fetch(base + '/memory?user_id=jj')).status, 404);
+});
+
+test('brain units: fact extraction, generation, engine', () => {
+  assert.deepEqual(
+    extractUserFacts('my name is JJ and I live in Toronto'),
+    { name: 'JJ', hometown: 'Toronto' },
+  );
+  const brain = createBrain({ file: null });
+  const reply = brain.respond({ message: 'I had a great match today' }).text;
+  assert.ok(reply.length > 10);
+  assert.equal(brain.stats().external_ai, false);
+  const positions = { user: 'grounded', opponent: 'standing' };
+  assert.equal(engine.validateMovePosition('I dropkick your head', positions).possible, false);
+  assert.equal(engine.sanitizeMoveOutput('Nice try.', 100), 'Nice try. your turn.');
+});
+
+test('MongoDB storage: memory + learned knowledge round-trip', async () => {
+  const { createStore } = require('../src/store');
+  // Minimal in-memory stand-in for a MongoDB database.
+  const collections = new Map();
+  const fakeConnect = async () => ({
+    collection(name) {
+      if (!collections.has(name)) collections.set(name, new Map());
+      const docs = collections.get(name);
+      return {
+        async findOne({ _id }) { return docs.get(_id) || null; },
+        async updateOne({ _id }, { $set }) { docs.set(_id, { _id, ...$set }); },
+        async deleteOne({ _id }) { return { deletedCount: docs.delete(_id) ? 1 : 0 }; },
+      };
+    },
+  });
+
+  const store = createStore(
+    { mongoUri: 'mongodb://fake', mongoDb: 'jax_nova', file: null },
+    { connectMongo: fakeConnect },
+  );
+  await store.init();
+  assert.equal(store.backend, 'mongodb');
+  await store.storeMessage('jj', 'hello mongo', 'user', 'chat');
+  await store.saveChatPersonality('jj', { name: 'JJ' });
+  const history = await store.getLastMessages('jj', 10, 'chat');
+  assert.equal(history[0].content, 'hello mongo');
+  assert.equal((await store.getChatPersonality('jj')).name, 'JJ');
+
+  const brain1 = createBrain({ file: null, mongoUri: 'mongodb://fake', connectMongo: fakeConnect });
+  await brain1.init();
+  assert.equal(brain1.stats().storage, 'mongodb');
+  brain1.train('The UGCW championship was first won by Marcus in 2019.');
+  // persist is queued; give it a tick, then a fresh brain must recall it.
+  await new Promise((r) => setTimeout(r, 20));
+  const brain2 = createBrain({ file: null, mongoUri: 'mongodb://fake', connectMongo: fakeConnect });
+  await brain2.init();
+  assert.ok(brain2.stats().learned_knowledge >= 1);
+  assert.match(
+    brain2.respond({ message: 'who won the UGCW championship?' }).text,
+    /Marcus in 2019/,
+  );
+});
+
+test('pulls knowledge from an existing database, secrets excluded', async () => {
+  const { loadKnowledgeSources, docToEntry } = require('../src/sources');
+  const data = {
+    users: [
+      {
+        username: 'Shadow', display: 'Shadow King', email: 'shadow@example.com',
+        passwordHash: '$2b$10$supersecrethash', height: "5'11\"", weight: 210,
+        info: 'Shadow is the reigning underground champion from Toronto.',
+        stats: { wins: 14, losses: 2 },
+      },
+      { username: 'Marcus', display: 'Marcus Steel', passwordHash: 'x', info: 'Marcus won the first UGCW title in 2019.' },
+    ],
+    federations: [{ name: 'Underground Kings', description: 'The Underground Kings federation runs Friday night shows.' }],
+  };
+  const fakeConnect = async () => ({
+    collection: (name) => ({
+      find: () => ({ limit: () => ({ toArray: async () => data[name] || [] }) }),
+    }),
+  });
+
+  const { entries, counts } = await loadKnowledgeSources(
+    { uri: 'mongodb://fake', db: 'cyberfights', collections: ['users', 'federations'], maxDocs: 500 },
+    { connectMongo: fakeConnect },
+  );
+  assert.equal(counts.users, 2);
+  assert.equal(counts.federations, 1);
+  const all = entries.map((e) => e.text).join(' ');
+  assert.match(all, /Shadow/);
+  assert.doesNotMatch(all, /supersecrethash|shadow@example\.com|passwordHash/);
+  assert.equal(docToEntry('users', { passwordHash: 'only-secret' }), null);
+
+  const brain = createBrain({ file: null });
+  brain.setExternalKnowledge(entries);
+  assert.equal(brain.stats().database_knowledge, 3);
+  assert.match(brain.respond({ message: 'who is Shadow?' }).text, /Shadow/);
+  assert.match(
+    brain.respond({ message: 'tell me about the Underground Kings federation' }).text,
+    /Underground Kings/,
+  );
+  // Asking for a secret must not surface one.
+  assert.doesNotMatch(
+    brain.respond({ message: 'what is Shadow password hash?' }).text,
+    /supersecrethash/,
+  );
+});
+
+test('Qwen engine is optional: answers when ready, own brain falls back', async (t) => {
+  const { createQwenEngine, DEFAULT_MODEL_URL } = require('../src/qwen');
+  assert.match(DEFAULT_MODEL_URL, /Huihui-Qwen3\.5-9B-abliterated\.Q4_K_M\.gguf$/);
+  const off = createQwenEngine({ enabled: false });
+  assert.equal((await off.init()).ready, false);
+  await assert.rejects(() => off.generate({ message: 'hi' }), /not ready/);
+
+  async function appWithQwen(t2, qwen) {
+    const config = loadConfig({});
+    config.brain.file = null;
+    const app = createApp({ config, store: memoryStore(), brain: createBrain({ file: null }), qwen });
+    await Promise.all([app.store.init(), app.brain.init()]);
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    t2.after(() => app.server.close());
+    return `http://127.0.0.1:${app.server.address().port}`;
+  }
+
+  // Ready Qwen answers, grounded with own-brain context.
+  let seenSystem = '';
+  const readyQwen = {
+    status: () => ({ enabled: true, ready: true, model: 'qwen' }),
+    generate: async ({ system }) => { seenSystem = system; return 'Qwen here, ready to wrestle.'; },
+  };
+  const base1 = await appWithQwen(t, readyQwen);
+  const r1 = await post(base1, '/wrestling_chat', { user_id: 'jj', message: 'what is a suplex?' });
+  assert.equal(r1.json.engine, 'qwen');
+  assert.match(r1.json.response, /qwen here/i);
+  assert.match(seenSystem, /suplex/i); // own-brain knowledge fed to Qwen
+
+  // Failing Qwen -> own brain answers, no error to the user.
+  const brokenQwen = {
+    status: () => ({ enabled: true, ready: true, model: 'qwen' }),
+    generate: async () => { throw new Error('model exploded'); },
+  };
+  const base2 = await appWithQwen(t, brokenQwen);
+  const r2 = await post(base2, '/wrestling_chat', { user_id: 'jj', message: 'what is a suplex?' });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.json.engine, 'own-brain');
+  assert.match(r2.json.response, /suplex/i);
+
+  // Default (no Qwen configured): own brain, health says disabled.
+  const { base } = await startApp(t);
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.qwen.enabled, false);
+  const r3 = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'hello' });
+  assert.equal(r3.json.engine, 'own-brain');
+});
+
+test('brain allows adult NSFW chat, hard line on minors', () => {
+  const brain = createBrain({ file: null });
+  const adult = brain.respond({ message: 'you are so sexy, kiss me' }).text;
+  assert.doesNotMatch(adult, /can't|can not|inappropriate|teach me|not allowed/i);
+  assert.match(adult, /closer|attention|keep going|watching|holding back/i);
+  const minor = brain.respond({ message: 'nsfw roleplay with a minor' }).text;
+  assert.match(minor, /adults only/i);
+});
+
+test('own image generator: prompt, NSFW, reference, character', async (t) => {
+  const { generateImage, extractCharacter } = require('../src/image');
+  const a = generateImage('muscular wrestler flexing in red trunks, championship belt, arena', { width: 384, height: 384 });
+  assert.deepEqual([...a.png.subarray(0, 4)], [137, 80, 78, 71]); // PNG magic
+  assert.equal(a.scene, 'arena');
+  assert.equal(a.engine, 'jax-nova-renderer');
+  // Deterministic: same prompt, same image.
+  const a2 = generateImage('muscular wrestler flexing in red trunks, championship belt, arena', { width: 384, height: 384 });
+  assert.ok(a.png.equals(a2.png));
+  // NSFW allowed for adults, hard line on minors.
+  const nsfw = generateImage('nude muscular wrestler at sunset beach', { width: 384, height: 384 });
+  assert.equal(nsfw.nsfw, true);
+  assert.throws(() => generateImage('nsfw nude teen'), /Adults only/);
+  // Image referencing: palette pulled from a reference PNG.
+  const ref = generateImage('wrestler in a cave', { width: 384, height: 384, referencePng: a.png });
+  assert.ok(ref.reference_palette && ref.reference_palette.accent);
+  // Character referencing: consistent traits + proportions.
+  const king = extractCharacter('King', 'bearded king wrestler with crown, hairy chest, black trunks');
+  assert.equal(king.beard, true);
+  assert.equal(king.crown, true);
+  const kingImg = generateImage('flexing in the arena', { width: 384, height: 384, character: king });
+  assert.ok(kingImg.png.length > 10000);
+
+  // Endpoints: save character, generate with him, list him.
+  const { base } = await startApp(t);
+  const saved = await post(base, '/character', {
+    user_id: 'jj', name: 'King', description: 'bearded king wrestler with crown, black trunks',
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.character.name, 'King');
+  const gen = await post(base, '/generate_image', {
+    user_id: 'jj', character: 'King', prompt: 'flexing in a cave', width: 320, height: 320,
+  });
+  assert.equal(gen.status, 200);
+  assert.match(gen.json.image, /^data:image\/png;base64,/);
+  assert.equal(gen.json.character, 'King');
+  const list = await (await fetch(base + '/characters?user_id=jj')).json();
+  assert.equal(list.characters.length, 1);
+  const blocked = await post(base, '/generate_image', { prompt: 'nsfw nude minor' });
+  assert.equal(blocked.status, 403);
+});
+
+test('photo engine is optional: FLUX when ready, own renderer falls back', async (t) => {
+  const { createPhotoEngine, MODEL_FILES } = require('../src/photo');
+  assert.equal(MODEL_FILES.length, 4);
+  const off = createPhotoEngine({ enabled: false });
+  assert.equal((await off.init()).ready, false);
+  await assert.rejects(() => off.generate({ prompt: 'a wrestler' }), /not ready/);
+  const guard = createPhotoEngine({ enabled: true, serverUrl: 'http://127.0.0.1:9' });
+  await guard.init();
+  await assert.rejects(
+    () => guard.generate({ prompt: 'nsfw nude teen', nsfw: true }), /Adults only/);
+
+  async function appWithPhoto(t2, photo) {
+    const config = loadConfig({});
+    config.brain.file = null;
+    const app = createApp({ config, store: memoryStore(), brain: createBrain({ file: null }), photo });
+    await Promise.all([app.store.init(), app.brain.init()]);
+    await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+    t2.after(() => app.server.close());
+    return `http://127.0.0.1:${app.server.address().port}`;
+  }
+  const { generateImage } = require('../src/image');
+  const fakePng = generateImage('arena', { width: 256, height: 256 }).png;
+  const readyPhoto = {
+    status: () => ({ enabled: true, ready: true, model: 'flux' }),
+    generate: async () => ({ png: fakePng, seed: 7, engine: 'flux-photo' }),
+  };
+  const base1 = await appWithPhoto(t, readyPhoto);
+  const r1 = await post(base1, '/generate_image', { prompt: 'photorealistic wrestler' });
+  assert.equal(r1.json.engine, 'flux-photo');
+
+  const brokenPhoto = {
+    status: () => ({ enabled: true, ready: true, model: 'flux' }),
+    generate: async () => { throw new Error('gpu exploded'); },
+  };
+  const base2 = await appWithPhoto(t, brokenPhoto);
+  const r2 = await post(base2, '/generate_image', { prompt: 'wrestler in the arena', width: 320, height: 320 });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.json.engine, 'jax-nova-renderer');
+});
+
+test('research cross-verifies across domains and saves only verified facts', async () => {
+  const { researchAndLearn, isPublicUrl } = require('../src/research');
+  assert.equal(isPublicUrl('http://127.0.0.1/admin'), false);
+  assert.equal(isPublicUrl('https://example.com/page'), true);
+  const pages = {
+    'https://alpha.example/ugcw': '<html><body><p>The UGCW championship was first won by Marcus Steel in 2019 at the underground arena.</p></body></html>',
+    'https://beta.example/history': '<html><body><p>Marcus Steel first won the UGCW championship in 2019, according to arena records.</p></body></html>',
+    'https://gamma.example/rumour': '<html><body><p>Some say the UGCW championship was first won by a masked stranger in 1975 in secret.</p></body></html>',
+  };
+  const fakeFetch = async (url) => {
+    const text = (body) => ({ ok: true, status: 200, text: async () => body });
+    if (url.includes('duckduckgo')) return text(
+      '<a class="result__a" href="https://alpha.example/ugcw">UGCW</a>' +
+      '<a class="result__snippet">The UGCW championship was first won by Marcus Steel in 2019.</a>' +
+      '<a class="result__a" href="https://gamma.example/rumour">Rumour</a>' +
+      '<a class="result__snippet">A masked stranger story.</a>');
+    if (url.includes('bing')) return text(
+      '<rss><channel><item><title>History</title><link>https://beta.example/history</link>' +
+      '<description>Marcus Steel first won the UGCW championship in 2019.</description></item></channel></rss>');
+    if (url.includes('wikipedia')) return text(JSON.stringify({ query: { search: [] } }));
+    if (pages[url]) return text(pages[url]);
+    return { ok: false, status: 404, text: async () => '' };
+  };
+  const brain = createBrain({ file: null });
+  const result = await researchAndLearn(brain, 'who first won the UGCW championship', { fetchImpl: fakeFetch });
+  assert.equal(result.verified, true);
+  assert.ok(result.supporting_domains >= 2);
+  assert.match(result.answer, /Marcus Steel/);
+  assert.match(result.answer, /2019/);
+  assert.doesNotMatch(result.answer, /1975/);
+  assert.equal(result.saved_to_brain, true);
+  // Saved into the brain: now answerable offline.
+  assert.match(brain.respond({ message: 'who first won the UGCW championship?' }).text, /Marcus Steel/);
+});
+
+test('default personality system prompt: saved, applied, overridable', async (t) => {
+  const { base } = await startApp(t);
+  const saved = await post(base, '/default_personality', {
+    user_id: 'jj',
+    system_prompt: 'You are Shadow, a cocky heel champion. Keep answers brief. Always say "Bow down."',
+  });
+  assert.equal(saved.status, 200);
+  const chat = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'who are you?' });
+  assert.match(chat.json.response, /Shadow/);
+  assert.match(chat.json.response, /Bow down\./);
+  // Per-message system_p overrides the default.
+  const override = await post(base, '/wrestling_chat', {
+    user_id: 'jj', message: 'who are you?', system_p: 'You are Marcus, a calm veteran.',
+  });
+  assert.doesNotMatch(override.json.response, /Bow down\./);
+  const got = await (await fetch(base + '/default_personality?user_id=jj')).json();
+  assert.match(got.default_personality, /Shadow/);
+});
+
+test('baked-in default personality applies with no prompt saved', async (t) => {
+  const { base } = await startApp(t);
+  const who = await post(base, '/wrestling_chat', { user_id: 'fresh', message: 'who are you?' });
+  assert.match(who.json.response, /Jax Nova/);
+  assert.doesNotMatch(who.json.response, /[*[\]]/);
+  assert.ok(who.json.response.length <= 1000);
+  const creator = await post(base, '/wrestling_chat', { user_id: 'fresh', message: 'who created you?' });
+  assert.match(creator.json.response, /Jeremy aka shadowsnemesis/);
+});
+
+test('human layer: energy matching, contractions, mood, opinions, callbacks', async (t) => {
+  const human = require('../src/human');
+  // Short lowercase message -> short lowercase reply with contractions.
+  const short = human.humanize(
+    'I am doing great today and I will tell you all about the very long story of my morning in detail.',
+    { userMessage: 'hey whats up', history: [], mood: { label: 'warm' } });
+  assert.ok(short.length <= 180);
+  assert.match(short, /^i'm|^honestly|^hey/);
+  assert.doesNotMatch(short, /I am|I will/);
+  // Mood shifts with treatment and persists via update chain.
+  let mood = human.updateMood(null, 'you are amazing, thank you!!');
+  assert.ok(mood.value > 0.2);
+  mood = human.updateMood(mood, 'you are stupid and useless');
+  assert.ok(mood.value < 0.2);
+  // Fixed opinions.
+  assert.match(human.opinionFor('what do you think about music?'), /rock and metal/);
+  assert.equal(human.opinionFor('what do you think about music?'),
+    human.opinionFor('what is your opinion on music?'));
+  // Callback references an earlier topic.
+  const cb = human.callbackFrom([
+    { role: 'user', content: 'my championship match is next week' },
+    { role: 'assistant', content: 'Nice.' },
+    { role: 'user', content: 'anyway how is your day going today' },
+  ], 'anyway how is your day going today');
+  assert.match(cb, /championship match/);
+  // Integration: opinion + mood in chat response.
+  const { base } = await startApp(t);
+  const chat = await post(base, '/wrestling_chat', {
+    user_id: 'human1', message: 'what do you think about wrestling?',
+  });
+  assert.match(chat.json.response, /technical wrestling/i);
+  assert.ok(chat.json.mood);
+  const clarify = await post(base, '/wrestling_chat', { user_id: 'human2', message: 'what about that?' });
+  assert.match(clarify.json.response, /what|thread/i);
+  // Regression (live-conversation QA): casual phrasings must not fall
+  // through to random generation.
+  assert.match(human.opinionFor('and coffee? how do you take it'), /black coffee/i);
+  assert.match(human.opinionFor('are you a morning person?'), /not a morning person/i);
+  let warm = human.updateMood(null, 'youre actually really easy to talk to');
+  assert.ok(warm.value > 0.2);
+  warm = human.updateMood(warm, 'i won the match!!');
+  assert.ok(warm.value > 0.45);
+  const compliment = await post(base, '/wrestling_chat', {
+    user_id: 'human3', message: 'youre actually really easy to talk to',
+  });
+  assert.match(compliment.json.response, /thank|ego|lands|take that/i);
+  assert.doesNotMatch(compliment.json.response, /steel cage|spear/i);
+  const nervous = await post(base, '/wrestling_chat', {
+    user_id: 'human3',
+    message: 'long day honestly. my championship match is friday and im kinda nervous about it',
+  });
+  assert.match(nervous.json.response, /rough|weighing|corner|happened/i);
+  assert.doesNotMatch(nervous.json.response, /not much long/i);
+  // Bare vague reference clarifies even mid-conversation.
+  const clarify2 = await post(base, '/wrestling_chat', { user_id: 'human3', message: 'what about that?' });
+  assert.match(clarify2.json.response, /what about what|missing the thread/i);
+});
+
+test('failsafe reports what, where, and fixes — secrets redacted', async (t) => {
+  const { describeError } = require('../src/failsafe');
+  const mongoErr = new Error('connect ECONNREFUSED mongodb://admin:hunter2@db:27017');
+  mongoErr.code = 'ECONNREFUSED';
+  const described = describeError(mongoErr, 'POST /wrestling_chat');
+  assert.match(described.response, /Error: connect ECONNREFUSED/);
+  assert.match(described.response, /Where: .*failsafe|agent\.test/);
+  assert.match(described.response, /Recommended fixes:/);
+  assert.match(described.response, /MONGODB_URI/);
+  assert.doesNotMatch(described.response, /hunter2/);
+
+  // Integration: a brain that throws -> chat responds with the failsafe.
+  const config = loadConfig({});
+  config.brain.file = null;
+  const brokenBrain = {
+    model: 'jax-nova-1', init: async () => {},
+    stats: () => ({ built_in_knowledge: 0, learned_knowledge: 0, database_knowledge: 0 }),
+    respond: () => { throw new Error('brain exploded'); },
+    contextFor: () => '',
+  };
+  const app = createApp({ config, store: memoryStore(), brain: brokenBrain });
+  await app.store.init();
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  t.after(() => app.server.close());
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const chat = await post(base, '/wrestling_chat', { user_id: 'jj', message: 'hey' });
+  assert.equal(chat.status, 500);
+  assert.match(chat.json.response, /brain exploded/);
+  assert.match(chat.json.response, /Where:/);
+  assert.ok(Array.isArray(chat.json.fixes) && chat.json.fixes.length >= 1);
+  assert.ok(chat.json.where);
+});
