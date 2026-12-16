@@ -139,7 +139,11 @@ function tryMath(message) {
 function createBrain(options = {}) {
   const file = options.file === undefined ? './data/brain.json' : options.file;
   const mongoUri = options.mongoUri || '';
-  const mongoDb = options.mongoDb || 'jax_nova';
+  // '' resolves through the Wrestle-ai rule in src/mongo.js
+  // (MONGO_DB_NAME, then URL db, else wrestling_bot) — the same
+  // database memory uses. Defaulting to jax_nova here split
+  // learned knowledge from memory into two databases.
+  const mongoDb = options.mongoDb || '';
   const storage = mongoUri ? 'mongodb' : file ? 'file' : 'memory';
   const creativity = options.creativity == null ? 0.7 : options.creativity;
 
@@ -224,17 +228,42 @@ function createBrain(options = {}) {
   function applySaved(saved) {
     if (!saved) return;
     if (Array.isArray(saved.learnedKnowledge)) state.learnedKnowledge = saved.learnedKnowledge;
-    if (saved.markov && typeof saved.markov === 'object') {
-      // Merge learned transitions over the seed voice.
-      for (const [key, nexts] of Object.entries(saved.markov)) {
-        if (!state.markov[key]) state.markov[key] = {};
-        for (const [word, count] of Object.entries(nexts)) {
-          state.markov[key][word] = Math.max(state.markov[key][word] || 0, count);
+    mergeMarkov(saved.markov);
+    state.trainedChars = saved.trainedChars || 0;
+    state.conversations = saved.conversations || 0;
+  }
+  function mergeMarkov(markov) {
+    if (!markov || typeof markov !== 'object') return;
+    // Merge learned transitions over the seed voice.
+    for (const [key, nexts] of Object.entries(markov)) {
+      if (!state.markov[key]) state.markov[key] = {};
+      for (const [word, count] of Object.entries(nexts)) {
+        state.markov[key][word] = Math.max(state.markov[key][word] || 0, count);
+      }
+    }
+  }
+  // Merge a brain_state saved in the legacy jax_nova database into
+  // what the resolved database already holds. Current entries win
+  // their slots; legacy sentences not already known are added up
+  // to the cap. Returns how many sentences were recovered.
+  function mergeLegacySaved(saved) {
+    if (!saved) return 0;
+    let added = 0;
+    if (Array.isArray(saved.learnedKnowledge)) {
+      const known = new Set(state.learnedKnowledge.map((k) => k.text));
+      for (const entry of saved.learnedKnowledge) {
+        if (state.learnedKnowledge.length >= 5000) break;
+        if (entry && entry.text && !known.has(entry.text)) {
+          known.add(entry.text);
+          state.learnedKnowledge.push(entry);
+          added += 1;
         }
       }
     }
-    state.trainedChars = saved.trainedChars || 0;
-    state.conversations = saved.conversations || 0;
+    mergeMarkov(saved.markov);
+    state.trainedChars = Math.max(state.trainedChars, saved.trainedChars || 0);
+    state.conversations = Math.max(state.conversations, saved.conversations || 0);
+    return added;
   }
 
   let saveQueue = Promise.resolve();
@@ -269,6 +298,25 @@ function createBrain(options = {}) {
       const doc = await collection.findOne({ _id: 'jax-nova' }) ||
         await collection.findOne({ _id: 'jax-' + 'brain' });
       applySaved(doc && doc.data);
+      // Recover learned knowledge saved in the legacy jax_nova
+      // database (where the brain used to default) into the
+      // resolved database memory now uses. The legacy copy is
+      // left in place; merging is deduped, so reboots add nothing.
+      const { resolveDbName, LEGACY_DB } = require('./mongo');
+      if (resolveDbName(mongoUri, mongoDb) !== LEGACY_DB) {
+        try {
+          const connectMongo = options.connectMongo || require('./mongo').connectMongo;
+          const legacyDb = await connectMongo(mongoUri, LEGACY_DB);
+          const legacyColl = legacyDb.collection('brain_state');
+          const legacyDoc = await legacyColl.findOne({ _id: 'jax-nova' }) ||
+            await legacyColl.findOne({ _id: 'jax-' + 'brain' });
+          const beforeChars = state.trainedChars;
+          const added = mergeLegacySaved(legacyDoc && legacyDoc.data);
+          if (added || state.trainedChars !== beforeChars) await persist();
+        } catch (err) {
+          console.warn(`Legacy brain merge skipped: ${err.message}`);
+        }
+      }
       return;
     }
     try {
@@ -448,7 +496,7 @@ function createBrain(options = {}) {
       /^(what|who|where|when|why|how|can|could|do|does|did|is|are|will|would|should)\b/.test(lower) ||
       /^(tell me about|explain|describe|define)\b/.test(lower);
 
-    const done = (reply) => ({ text: rememberReply(reply), learned });
+    const done = (reply, unsure = false) => ({ text: rememberReply(reply), learned, unsure });
     // A bare "what about that?" has no clear antecedent even mid-chat —
     // a person asks, rather than confidently answering a different topic.
     if (/^(what about (it|that)|and that|that thing|you know what i mean)\??$/.test(lower.trim())) {
@@ -673,7 +721,7 @@ function createBrain(options = {}) {
         const topic = topicOf(text.replace(/^how (do|can|should) i/i, ''));
         return done(`Start smaller than you think${topic ? ` with ${topic}` : ''}: one rep today, feedback, repeat tomorrow. That's how everything I've ever learned actually stuck. What's the first step you could take right now?`);
       }
-      return done(fresh(UNKNOWN));
+      return done(fresh(UNKNOWN), true);
     }
 
     // Statements: react, mirror sentiment, callback, follow up

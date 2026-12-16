@@ -84,6 +84,10 @@ function createApp(options = {}) {
   const qwen = options.qwen || createQwenEngine(config.qwen, options.deps || {});
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
+  // Questions Jax admitted he doesn't know, awaiting a yes to look up.
+  const pendingResearch = new Map(); // userId -> { query, at }
+  const YES_FORM = /^\s*(yes|yeah|yep|yup|ya|sure|ok|okay|please|go ahead|do it|look it up|search it|find out|absolutely|definitely|of course)\b/i;
+  const NO_FORM = /^\s*(no|nah|nope|not now|never mind|nevermind|skip it|don't|do not)\b/i;
   const historyLimit = config.memory.historyLimit;
 
   const shouldHumanize = (value, fallback = config.humanizeDefault) =>
@@ -158,11 +162,23 @@ function createApp(options = {}) {
     let researchInfo = null;
     const researchMatch = /^\s*(?:search(?: the internet| online| the web)? for|research|look up|find out(?: about)?)\s+(.+)/i
       .exec(userMessage);
-    const brainUnsure = /teach me|train me|i (?:do not|don't) know|not something i know/i.test(rawReply);
-    if (config.research.enabled && !personaRecord &&
-        (researchMatch || (config.research.auto && brainUnsure && userMessage.includes('?')))) {
+    const brainUnsure = result.unsure ||
+      /teach me|train me|i (?:do not|don't) know|not something i know|outside what i know|haven't learned/i.test(rawReply);
+    // A yes to "want me to look it up?" triggers research on the
+    // original question; a no drops it. Anything else clears it too.
+    const pending = pendingResearch.get(userId);
+    let confirmedQuery = null;
+    if (pending && !personaRecord) {
+      pendingResearch.delete(userId);
+      if (Date.now() - pending.at < 10 * 60 * 1000 && YES_FORM.test(userMessage)) {
+        confirmedQuery = pending.query;
+      } else if (NO_FORM.test(userMessage)) {
+        rawReply = 'No problem — leaving that one alone. What else is on your mind?';
+      }
+    }
+    if (config.research.enabled && !personaRecord && (researchMatch || confirmedQuery)) {
       try {
-        const query = (researchMatch ? researchMatch[1] : userMessage).replace(/\?+$/, '').trim();
+        const query = (confirmedQuery || researchMatch[1]).replace(/\?+$/, '').trim();
         researchInfo = await researchAndLearn(brain, query, {
           ...(options.deps || {}),
           maxPages: config.research.maxPages,
@@ -181,8 +197,17 @@ function createApp(options = {}) {
         console.warn(`Research failed, own brain answering: ${err.message}`);
       }
     }
+    if (!researchInfo && !confirmedQuery && config.research.enabled && config.research.auto &&
+        !personaRecord && brainUnsure && userMessage.includes('?')) {
+      pendingResearch.set(userId, { query: userMessage, at: Date.now() });
+      rawReply = "Honestly? I don't know that one yet, and I'd rather admit it than fake an answer. " +
+        'Want me to look it up? Say yes and I will research it, cross-check it across sources, ' +
+        'and save what checks out into my brain.';
+      engineUsed = 'own-brain';
+    }
     const qwenStatus = qwen.status();
-    if (qwenStatus.enabled && qwenStatus.ready && bool(body.use_qwen, true)) {
+    if (qwenStatus.enabled && qwenStatus.ready && bool(body.use_qwen, true) &&
+        engineUsed !== 'research' && !pendingResearch.has(userId) && !confirmedQuery) {
       try {
         const context = brain.contextFor(userMessage, recalledTexts);
         const personaText = personaRecord

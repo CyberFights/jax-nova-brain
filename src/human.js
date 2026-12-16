@@ -131,8 +131,13 @@ function humanize(reply, options = {}) {
   if (lastAssistant) {
     const opener = (s) => (String(s).split(/\s+/).slice(0, 2).join(' ') || '').toLowerCase();
     if (opener(out) && opener(out) === opener(lastAssistant.content)) {
-      out = out.replace(/^[^.!?]+[.!?]\s*/, '') || out;
-      if (out) out = out[0].toUpperCase() + out.slice(1);
+      // Drop only the repeated opener words, never the whole sentence —
+      // the sentence may be the actual answer (e.g. a researched fact
+      // being repeated back from memory).
+      const stripped = out.replace(/^\S+\s+\S+\s+/, '');
+      if (stripped.length >= 20) {
+        out = stripped[0].toUpperCase() + stripped.slice(1);
+      }
     }
   }
 

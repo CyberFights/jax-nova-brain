@@ -175,9 +175,14 @@ with no volume needed:
    `"storage": "mongodb"`.
 
 What goes where: per-user memory, personas and profiles in the
-`memory_r_<user>_chats/_facts (Wrestle-ai paths)` collection (one document per user), and the brain's
-learned knowledge in `brain_state`. Database name defaults to
-`jax_nova`; override with `MONGODB_DB`.
+`memory_r_<user>_chats/_facts` collections (Wrestle-ai paths, one
+document per user), and the brain's learned knowledge in
+`brain_state` — same database for both. The database name resolves
+the Wrestle-ai way: `MONGO_DB_NAME` wins, then the database in the
+connection URL, otherwise `wrestling_bot`. Memory or learned
+knowledge saved in the old `jax_nova` database merges into the
+resolved one on first read, even if newer chats already exist
+there; the old copy is kept as a backup.
 
 ### Pull from your existing database
 

@@ -21,6 +21,21 @@ function dbNameFromUrl(url) {
   } catch { return ''; }
 }
 
+// Before the Wrestle-ai memory paths (2026-12-16), Jax Nova kept
+// per-user memory (agent_state) and learned knowledge (brain_state)
+// in a database named jax_nova. Anything still there is merged into
+// the resolved database on first read, never overwritten or deleted.
+const LEGACY_DB = 'jax_nova';
+
+// Wrestle-ai rule: MONGO_DB_NAME wins, then the database in the URL
+// path, otherwise wrestling_bot. Brain and memory MUST resolve
+// through this one function — when the brain defaulted to jax_nova
+// on its own, memory and learned knowledge ended up in two
+// different databases.
+function resolveDbName(uri, dbName) {
+  return dbName || dbNameFromUrl(uri) || 'wrestling_bot';
+}
+
 async function connectMongo(uri, dbName) {
   const cacheKey = `${uri}|${dbName || ''}`;
   if (!clients.has(cacheKey)) {
@@ -35,12 +50,10 @@ async function connectMongo(uri, dbName) {
       }
       const client = new MongoClient(uri, { serverSelectionTimeoutMS: 10000 });
       await client.connect();
-      // Wrestle-ai rule: MONGO_DB_NAME wins, then the database in the
-      // URL path, otherwise wrestling_bot.
-      return client.db(dbName || dbNameFromUrl(uri) || 'wrestling_bot');
+      return client.db(resolveDbName(uri, dbName));
     })());
   }
   return clients.get(cacheKey);
 }
 
-module.exports = { connectMongo, dbNameFromUrl };
+module.exports = { connectMongo, dbNameFromUrl, resolveDbName, LEGACY_DB };

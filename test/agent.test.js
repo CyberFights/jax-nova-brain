@@ -866,3 +866,141 @@ test('mongo memory uses Wrestle-ai paths and reads its documents', async () => {
   assert.equal(dbNameFromUrl('mongodb://host:27017/wrestling_bot'), 'wrestling_bot');
   assert.equal(dbNameFromUrl('mongodb://host:27017'), '');
 });
+
+test('legacy jax_nova memory + brain merge into wrestling_bot, even after new chats', async () => {
+  const { createStore } = require('../src/store');
+  const { resolveDbName } = require('../src/mongo');
+  // Multi-database fake: db name resolves the Wrestle-ai way.
+  const dbs = new Map(); // dbName -> Map(collection -> Map(_id -> doc))
+  const collIn = (dbName, name) => {
+    if (!dbs.has(dbName)) dbs.set(dbName, new Map());
+    const collections = dbs.get(dbName);
+    if (!collections.has(name)) collections.set(name, new Map());
+    const docs = collections.get(name);
+    return {
+      async findOne(q) { return docs.get(q._id) || null; },
+      async updateOne(q, update, opts) {
+        const existing = docs.get(q._id) ||
+          (opts?.upsert ? { _id: q._id, ...(update.$setOnInsert || {}) } : null);
+        if (!existing) return;
+        docs.set(q._id, { ...existing, ...(update.$set || {}) });
+      },
+      async deleteOne(q) { return { deletedCount: docs.delete(q._id) ? 1 : 0 }; },
+      find() { return { toArray: async () => [...docs.values()] }; },
+    };
+  };
+  const fakeConnect = async (uri, dbName) => {
+    const resolved = resolveDbName(uri, dbName);
+    return { collection: (name) => collIn(resolved, name) };
+  };
+
+  // Pre-switch state: memory + learned knowledge in jax_nova.
+  await collIn('jax_nova', 'agent_state').updateOne({ _id: 'jj' }, { $set: {
+    _id: 'jj',
+    data: {
+      scopes: { chat: {
+        messages: [{ role: 'user', content: 'old memory from before the switch', at: '2026-12-15T00:00:00.000Z' }],
+        facts: 'name: Jeremy', positioning: null,
+      } },
+      profiles: {}, chatPersonality: { name: 'Jeremy', style: 'old' },
+      characters: {}, defaultPersonality: 'legacy persona', mood: null,
+    },
+  } }, { upsert: true });
+  await collIn('jax_nova', 'brain_state').updateOne({ _id: 'jax-nova' }, { $set: {
+    _id: 'jax-nova',
+    data: { learnedKnowledge: [{ text: 'Legacy learned sentence about the cage.', source: 'document' }],
+      markov: {}, trainedChars: 100, conversations: 3 },
+  } }, { upsert: true });
+
+  // Post-switch state: he already chatted once, so wrestling_bot
+  // folders + a newer brain_state exist before the merge runs.
+  await collIn('wrestling_bot', 'memory_r_jj_chats').updateOne({ _id: 'jj' }, { $set: {
+    _id: 'jj', user_id: 'jj',
+    chats: [{ role: 'user', message: 'new chat after the switch', timestamp: new Date() }],
+  } }, { upsert: true });
+  await collIn('wrestling_bot', 'memory_r_jj_facts').updateOne({ _id: 'jj' }, { $set: {
+    _id: 'jj', user_id: 'jj', character_facts: '', matches: [], key_facts: [],
+    chat_personality: { style: 'new' },
+  } }, { upsert: true });
+  await collIn('wrestling_bot', 'brain_state').updateOne({ _id: 'jax-nova' }, { $set: {
+    _id: 'jax-nova',
+    data: { learnedKnowledge: [{ text: 'New learned sentence about the ring.', source: 'document' }],
+      markov: {}, trainedChars: 50, conversations: 1 },
+  } }, { upsert: true });
+
+  const store = createStore(
+    { mongoUri: 'mongodb://fake', mongoDb: '', file: null },
+    { connectMongo: fakeConnect },
+  );
+  await store.init();
+  const history = await store.getLastMessages('jj', 10, 'chat');
+  assert.deepEqual(history.map((m) => m.content),
+    ['old memory from before the switch', 'new chat after the switch']);
+  assert.equal(await store.getFacts('jj', 'chat'), 'name: Jeremy');
+  // Current personality wins per key, legacy fills the rest.
+  assert.deepEqual(await store.getChatPersonality('jj'), { name: 'Jeremy', style: 'new' });
+  assert.equal(await store.getDefaultPersonality('jj'), 'legacy persona');
+  // Second read: marker persisted, nothing duplicated.
+  const again = await store.getLastMessages('jj', 10, 'chat');
+  assert.equal(again.length, 2);
+  const factsDoc = await collIn('wrestling_bot', 'memory_r_jj_facts').findOne({ _id: 'jj' });
+  assert.equal(factsDoc.jax_state.migrated_from_jax_nova_agent_state, true);
+  // Legacy copy kept as a backup.
+  assert.ok(await collIn('jax_nova', 'agent_state').findOne({ _id: 'jj' }));
+
+  // Brain: legacy + current learned knowledge both survive, and the
+  // merged brain persists into wrestling_bot.
+  const brain = createBrain({ file: null, mongoUri: 'mongodb://fake', mongoDb: '', connectMongo: fakeConnect });
+  await brain.init();
+  assert.equal(brain.stats().learned_knowledge, 2);
+  const merged = await collIn('wrestling_bot', 'brain_state').findOne({ _id: 'jax-nova' });
+  assert.equal(merged.data.learnedKnowledge.length, 2);
+
+  // Deleting the user clears the legacy copy too — no resurrection.
+  await store.clearUser('jj');
+  assert.equal(await collIn('jax_nova', 'agent_state').findOne({ _id: 'jj' }), null);
+  assert.deepEqual(await store.getLastMessages('jj', 10, 'chat'), []);
+});
+
+test('unknown question: admits, asks, yes triggers research and saves', async (t) => {
+  const { createApp } = require('../server');
+  const { loadConfig } = require('../src/config');
+  const { memoryStore } = require('../src/store');
+  const { createBrain } = require('../src/brain');
+  const fakeFetch = async (url) => {
+    const text = (body) => ({ ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) });
+    if (url.includes('duckduckgo')) return text(
+      '<a class="result__a" href="https://alpha.example/x">X</a>' +
+      '<a class="result__a" href="https://beta.example/x">X</a>');
+    if (url.includes('bing')) return text('');
+    if (url.includes('wikipedia')) return text(JSON.stringify({ query: { search: [] } }));
+    return text('<html><body><p>The Zorblax championship was first won by Marcus Steel in 2019 at the arena.</p></body></html>');
+  };
+  const config = loadConfig({});
+  config.brain.file = null;
+  const brain = createBrain({ file: null });
+  const app = createApp({ config, store: memoryStore(), brain, deps: { fetchImpl: fakeFetch } });
+  await Promise.all([app.store.init(), brain.init()]);
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  t.after(() => app.server.close());
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const ask = await post(base, '/chat', { user_id: 'jj', message: 'Who first won the Zorblax championship?' });
+  assert.match(ask.json.response, /I don't know that one yet/);
+  assert.match(ask.json.response, /Want me to look it up\?/);
+  assert.equal(ask.json.research, undefined);
+  const yes = await post(base, '/chat', { user_id: 'jj', message: 'yeah go ahead' });
+  assert.match(yes.json.response, /Marcus Steel in 2019/);
+  assert.equal(yes.json.engine, 'research');
+  assert.equal(yes.json.research.verified, true);
+  assert.equal(yes.json.research.saved_to_brain, true);
+  // Saved: asking again answers from his own brain, no research needed.
+  const again = await post(base, '/chat', { user_id: 'jj', message: 'Who first won the Zorblax championship?' });
+  assert.match(again.json.response, /Marcus Steel/);
+  // No path: drops the pending lookup.
+  const ask2 = await post(base, '/chat', { user_id: 'sam', message: 'What colour is the Zorblax moon?' });
+  assert.match(ask2.json.response, /Want me to look it up\?/);
+  const no = await post(base, '/chat', { user_id: 'sam', message: 'no thanks' });
+  assert.match(no.json.response, /leaving that one alone/);
+  const yesAfterNo = await post(base, '/chat', { user_id: 'sam', message: 'yes' });
+  assert.notEqual(yesAfterNo.json.engine, 'research');
+});

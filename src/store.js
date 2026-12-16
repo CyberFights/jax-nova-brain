@@ -26,6 +26,7 @@ function emptyUser() {
     characters: {},    // personKey -> saved character reference (image gen)
     defaultPersonality: '', // saved system prompt used when a chat sends none
     mood: null,         // {value,label,updated} persistent mood
+    migratedFromLegacy: false, // legacy jax_nova agent_state already merged in
   };
 }
 function scopeOf(user, scope) {
@@ -299,16 +300,56 @@ function fileBackend(file) {
  * Facts docs: { _id, user_id, character_facts, matches, key_facts }
  * Jax-only extras (characters, default personality, mood) ride in the
  * chat facts doc under jax_state; learned chat personality uses
- * Wrestle-ai's chat_personality field. Old agent_state docs migrate
- * on first read.
+ * Wrestle-ai's chat_personality field. Old agent_state docs — in this
+ * database or the legacy jax_nova database memory lived in before
+ * 2026-12-16 — merge in on first read, even if the new folders
+ * already hold newer chats. Current data wins every conflict; the
+ * legacy copy is left in place as a backup.
  */
 const {
   chatFolderNameForUser, factsFolderNameForUser, profilesFolderNameForUser,
 } = require('./memory-folders');
 
+/** Merge a legacy agent_state user record into the current one.
+ *  Legacy messages go before current ones (deduped); current facts,
+ *  personality, characters and profiles win per key. */
+function mergeLegacyUser(user, legacy) {
+  for (const [scope, data] of Object.entries(legacy.scopes || {})) {
+    const current = scopeOf(user, scope);
+    const seen = new Set(current.messages.map((m) => `${m.role}|${m.content}|${m.at || ''}`));
+    const older = (data.messages || []).filter(
+      (m) => !seen.has(`${m.role}|${m.content}|${m.at || ''}`));
+    current.messages = [...older, ...current.messages].slice(-500);
+    if (data.facts && !current.facts.includes(data.facts)) {
+      current.facts = current.facts
+        ? `${data.facts}\n${current.facts}`.slice(-20000)
+        : data.facts;
+    }
+    if (current.positioning == null) current.positioning = data.positioning || null;
+  }
+  user.chatPersonality = { ...(legacy.chatPersonality || {}), ...(user.chatPersonality || {}) };
+  user.characters = { ...(legacy.characters || {}), ...(user.characters || {}) };
+  user.profiles = { ...(legacy.profiles || {}), ...(user.profiles || {}) };
+  if (!user.defaultPersonality) user.defaultPersonality = legacy.defaultPersonality || '';
+  if (!user.mood) user.mood = legacy.mood || null;
+  return user;
+}
+
 function mongoBackend(uri, dbName, connectMongo) {
   let db = null;
+  let legacyDb = null;
+  const { resolveDbName, LEGACY_DB } = require('./mongo');
+  const resolvedDb = resolveDbName(uri, dbName);
+  // Users already checked for a legacy record this process, so the
+  // extra lookup happens once per user per boot, not per message.
+  const legacyChecked = new Set();
   const knownScopes = (user) => Object.keys(user.scopes || {});
+  async function legacyAgentState(id) {
+    const here = await db.collection('agent_state').findOne({ _id: id }).catch(() => null);
+    if (here?.data || resolvedDb === LEGACY_DB) return here;
+    if (!legacyDb) legacyDb = await connectMongo(uri, LEGACY_DB);
+    return legacyDb.collection('agent_state').findOne({ _id: id }).catch(() => null);
+  }
   return {
     name: 'mongodb',
     async init() {
@@ -339,6 +380,8 @@ function mongoBackend(uri, dbName, connectMongo) {
             user.characters = factsDoc.jax_state.characters || {};
             user.defaultPersonality = factsDoc.jax_state.defaultPersonality || '';
             user.mood = factsDoc.jax_state.mood || null;
+            user.migratedFromLegacy = Boolean(
+              factsDoc.jax_state.migrated_from_jax_nova_agent_state);
             for (const [scopeName, scopeData] of Object.entries(factsDoc.jax_state.personaScopes || {})) {
               user.scopes[scopeName] = scopeData;
             }
@@ -352,14 +395,23 @@ function mongoBackend(uri, dbName, connectMongo) {
       for (const doc of profileDocs) {
         if (doc && doc.person_key) { user.profiles[doc.person_key] = doc; found = true; }
       }
-      if (found) return user;
-      // Migrate the old agent_state layout on first read.
-      const legacy = await db.collection('agent_state').findOne({ _id: id }).catch(() => null);
-      if (legacy?.data) {
-        await this.saveUser(id, legacy.data);
-        return legacy.data;
+      // Merge the old agent_state layout on first read — including
+      // when the new folders already exist, because a chat after
+      // the database switch creates them and would otherwise orphan
+      // everything saved before it. The marker in jax_state makes
+      // this run once; the legacy doc itself is kept as a backup.
+      if (!user.migratedFromLegacy && !legacyChecked.has(id)) {
+        const legacy = await legacyAgentState(id).catch(() => null);
+        legacyChecked.add(id);
+        if (legacy?.data) {
+          mergeLegacyUser(user, legacy.data);
+          user.migratedFromLegacy = true;
+          scopeOf(user, 'chat'); // ensure the marker lands in a facts doc
+          await this.saveUser(id, user);
+          return user;
+        }
       }
-      return null;
+      return found ? user : null;
     },
     async saveUser(userId, user) {
       const id = String(userId);
@@ -389,6 +441,7 @@ function mongoBackend(uri, dbName, connectMongo) {
             defaultPersonality: user.defaultPersonality || '',
             mood: user.mood || null,
             personaScopes,
+            migrated_from_jax_nova_agent_state: Boolean(user.migratedFromLegacy),
           };
         }
         await db.collection(factsFolderNameForUser(id, scope)).updateOne(
@@ -430,7 +483,18 @@ function mongoBackend(uri, dbName, connectMongo) {
       for (const doc of docs) await profiles.deleteOne({ _id: doc._id });
       if (docs.length) deleted = true;
       const legacy = await db.collection('agent_state').deleteOne({ _id: id }).catch(() => null);
-      return deleted || Boolean(legacy?.deletedCount);
+      // Clear the legacy-database copy too, or the next read would
+      // merge the deleted memory straight back in.
+      let legacyDeleted = false;
+      if (resolvedDb !== LEGACY_DB) {
+        try {
+          if (!legacyDb) legacyDb = await connectMongo(uri, LEGACY_DB);
+          const r = await legacyDb.collection('agent_state').deleteOne({ _id: id });
+          legacyDeleted = Boolean(r?.deletedCount);
+        } catch { /* legacy copy unreachable; current delete stands */ }
+      }
+      legacyChecked.delete(id);
+      return deleted || Boolean(legacy?.deletedCount) || legacyDeleted;
     },
   };
 }
