@@ -311,6 +311,12 @@ function createBrain(options = {}) {
 
   /* ---- training ---- */
   const KNOWLEDGE_CAP = 5000;
+  // Generic public datasets may not fill the whole cap: 2,000 slots stay
+  // reserved for JJ's own MCF database, manual training, and research,
+  // so one 500-row OASST2/UltraChat/Dolly click can't lock his own
+  // data out (the only undo used to be wiping ALL learned knowledge).
+  const GENERIC_DATASET_CAP = 3000;
+  const GENERIC_SOURCES = new Set(['dataset:oasst2', 'dataset:ultrachat', 'dataset:dolly']);
   function train(text, source = 'document') {
     return trainMany([text], source);
   }
@@ -331,7 +337,8 @@ function createBrain(options = {}) {
       if (!clean) continue;
       for (const sentence of sentencesOf(clean)) {
         sentences += 1;
-        if (state.learnedKnowledge.length < KNOWLEDGE_CAP && !known.has(sentence)) {
+        const cap = GENERIC_SOURCES.has(source) ? GENERIC_DATASET_CAP : KNOWLEDGE_CAP;
+        if (state.learnedKnowledge.length < cap && !known.has(sentence)) {
           known.add(sentence);
           state.learnedKnowledge.push({ text: sentence, source });
           added += 1;
@@ -348,8 +355,22 @@ function createBrain(options = {}) {
       added,
       learned_knowledge: state.learnedKnowledge.length,
       knowledge_cap: KNOWLEDGE_CAP,
-      knowledge_cap_reached: state.learnedKnowledge.length >= KNOWLEDGE_CAP,
+      knowledge_cap_reached: state.learnedKnowledge.length >=
+        (GENERIC_SOURCES.has(source) ? GENERIC_DATASET_CAP : KNOWLEDGE_CAP),
+      reserved_for_own_data: Math.max(0, KNOWLEDGE_CAP -
+        Math.max(state.learnedKnowledge.length, GENERIC_DATASET_CAP)),
     };
+  }
+
+  /** Forget learned knowledge from one source (e.g. dataset:oasst2)
+   *  without wiping everything else. Markov voice transitions can't
+   *  be un-trained per source; this removes the stored sentences. */
+  async function forgetSource(source) {
+    const before = state.learnedKnowledge.length;
+    state.learnedKnowledge = state.learnedKnowledge.filter((k) => k.source !== source);
+    const removed = before - state.learnedKnowledge.length;
+    if (removed) await persist();
+    return { source, removed, ...stats() };
   }
 
   function stats() {
@@ -845,6 +866,7 @@ function createBrain(options = {}) {
     },
     stats,
     resetLearned,
+    forgetSource,
     retrieve,
   };
 }

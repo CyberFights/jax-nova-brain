@@ -235,7 +235,7 @@ $('#aiTrainDatasetBtn').onclick = async () => {
     displayCard('Training', `<p>${esc(name)}: ${data.trained ?? data.added ?? 0} ` +
       `${image ? 'images indexed' : 'rows trained into his brain'} ` +
       `(rows ${offset}–${data.next_offset ?? offset}).` +
-      `${data.knowledge_cap_reached ? ' Learned-knowledge cap reached — new rows now only shape his voice.' : ''}</p>`);
+      `${data.knowledge_cap_reached ? ' Generic-dataset limit reached — 2,000 slots stay reserved for your database and manual training; new generic rows now only shape his voice.' : ''}</p>`);
     refreshStats();
   } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
 };
@@ -243,6 +243,16 @@ $('#aiTrainDbBtn').onclick = async () => {
   try {
     const data = await apiJson('/train/from_database', {});
     displayCard('Training', `<p>Trained on ${data.trained} entries from your database.</p>`);
+    refreshStats();
+  } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
+};
+$('#aiForgetDatasetBtn').onclick = async () => {
+  const name = $('#aiDatasetName').value;
+  try {
+    const data = await apiJson('/brain/forget_source', { source: `dataset:${name}` });
+    localStorage.removeItem(`jax-dataset-offset:${name}`);
+    displayCard('Training', `<p>Forgot ${data.removed ?? 0} learned sentences from ${esc(name)}. ` +
+      `His other training is untouched; voice flavour from it fades only on a full brain reset.</p>`);
     refreshStats();
   } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
 };

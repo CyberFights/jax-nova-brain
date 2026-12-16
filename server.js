@@ -881,6 +881,11 @@ function createApp(options = {}) {
       if (method === 'DELETE' && route === '/brain') {
         return sendJson(res, 200, { reset: true, ...(await brain.resetLearned()) });
       }
+      if (method === 'POST' && route === '/brain/forget_source') {
+        const source = asString(body.source).trim();
+        if (!source) return sendJson(res, 400, { error: 'Missing source.' });
+        return sendJson(res, 200, await brain.forgetSource(source));
+      }
 
       if (method === 'POST' && route === '/v1/chat/completions') {
         const messages = Array.isArray(body.messages) ? body.messages : null;

@@ -799,3 +799,24 @@ test('dataset training batches saves and advances offset', async () => {
   const repeat = brain.trainMany(['Training fact number 0 about steady wrestling practice.'], 'dataset:oasst2');
   assert.equal(repeat.added, 0);
 });
+
+test('generic datasets cannot fill the knowledge cap; per-source forget works', async () => {
+  const { createBrain } = require('../src/brain');
+  const brain = createBrain({ file: null });
+  await brain.init();
+  const generic = Array.from({ length: 3500 }, (_, i) =>
+    `Generic assistant sentence number ${i} about general everyday topics.`);
+  const g = brain.trainMany(generic, 'dataset:oasst2');
+  assert.equal(g.added, 3000);
+  assert.equal(g.knowledge_cap_reached, true);
+  // His own data still has the reserved 2,000 slots.
+  const own = Array.from({ length: 2500 }, (_, i) =>
+    `Male Cyber Fighters record number ${i} from his own database entries.`);
+  const o = brain.trainMany(own, 'dataset:mcf');
+  assert.equal(o.added, 2000);
+  assert.equal(brain.stats().learned_knowledge, 5000);
+  // Forgetting one dataset leaves the rest intact.
+  const forgot = await brain.forgetSource('dataset:oasst2');
+  assert.equal(forgot.removed, 3000);
+  assert.equal(brain.stats().learned_knowledge, 2000);
+});
