@@ -198,6 +198,19 @@
       <div class="field"><label>Default personality</label>
         <input id="aiPersonality" type="text" placeholder="system prompt…" spellcheck="false" />
         <button class="mini" id="aiPersonalityBtn" type="button">save personality</button></div>
+      <div class="field"><label>Training datasets</label>
+        <select id="aiDatasetName" class="hud-select wide">
+          <option value="oasst2">OASST2 chat</option>
+          <option value="ultrachat">UltraChat</option>
+          <option value="dolly">Dolly 15k</option>
+          <option value="synthetic-characters">Synthetic characters (image)</option>
+          <option value="synthetic-poses">Synthetic poses (image)</option>
+        </select>
+        <button class="mini" id="aiTrainDatasetBtn" type="button">train / fetch 500</button>
+        <button class="mini" id="aiTrainDbBtn" type="button">train from my database</button></div>
+      <div class="field"><label>Image dataset (real_photos_ref)</label>
+        <input id="aiDatasetFilter" type="text" placeholder="shard filter e.g. male_anatomy" spellcheck="false" />
+        <button class="mini" id="aiDatasetBtn" type="button">fetch shard</button></div>
       <div class="field"><label>Brain stats</label>
         <pre class="sys-report" id="brainStats">—</pre>
         <button class="mini" id="aiStatsBtn" type="button">refresh</button></div>

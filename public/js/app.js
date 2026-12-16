@@ -219,6 +219,31 @@ async function refreshStats() {
   } catch { $('#brainStats').textContent = 'locked'; return false; }
 }
 $('#aiStatsBtn').onclick = refreshStats;
+$('#aiTrainDatasetBtn').onclick = async () => {
+  const name = $('#aiDatasetName').value;
+  const image = name.startsWith('synthetic');
+  try {
+    const data = await apiJson(image ? '/dataset/fetch_rows' : '/train/dataset',
+      { name, rows: image ? 100 : 500 });
+    displayCard('Training', `<p>${esc(name)}: ${data.trained ?? data.added ?? 0} ` +
+      `${image ? 'images indexed' : 'rows trained into his brain'}.</p>`);
+    refreshStats();
+  } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
+};
+$('#aiTrainDbBtn').onclick = async () => {
+  try {
+    const data = await apiJson('/train/from_database', {});
+    displayCard('Training', `<p>Trained on ${data.trained} entries from your database.</p>`);
+    refreshStats();
+  } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
+};
+$('#aiDatasetBtn').onclick = async () => {
+  try {
+    const data = await apiJson('/dataset/fetch', { filter: $('#aiDatasetFilter').value.trim() });
+    displayCard('Dataset', `<p>Fetched ${esc(data.shard || '')}: ${data.added ?? 0} images indexed ` +
+      `(${data.total ?? 0} total). Generate with use_dataset for real-photo palettes.</p>`);
+  } catch (err) { displayCard('Dataset', `<p>${esc(err.message)}</p>`); }
+};
 $('#clearDisplay').onclick = () => { $('#displayStack').innerHTML = ''; };
 
 /* ---- console, quick actions, reactor ---- */

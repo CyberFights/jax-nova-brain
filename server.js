@@ -35,6 +35,8 @@ const { loadKnowledgeSources } = require('./src/sources');
 const { createQwenEngine } = require('./src/qwen');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
+const { DatasetLibrary } = require('./src/dataset');
+const { TEXT_DATASETS, IMAGE_DATASETS, trainTextDataset, fetchImageDataset } = require('./src/datasets-registry');
 const { researchAndLearn } = require('./src/research');
 const human = require('./src/human');
 const { describeError, installProcessFailsafe } = require('./src/failsafe');
@@ -68,6 +70,7 @@ function createApp(options = {}) {
     try {
       const { entries, counts } = await loadKnowledgeSources(config.knowledge, options.deps || {});
       brain.setExternalKnowledge(entries);
+      knowledgeState.entries = entries;
       knowledgeState.counts = counts;
       knowledgeState.refreshed_at = new Date().toISOString();
       knowledgeState.error = null;
@@ -80,6 +83,7 @@ function createApp(options = {}) {
   const store = options.store || createStore(config.memory);
   const qwen = options.qwen || createQwenEngine(config.qwen, options.deps || {});
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
+  const dataset = options.dataset || new DatasetLibrary(config.dataset);
   const historyLimit = config.memory.historyLimit;
 
   const shouldHumanize = (value, fallback = config.humanizeDefault) =>
@@ -701,6 +705,8 @@ function createApp(options = {}) {
             character,
             referencePng,
             referencePixels: Array.isArray(body.reference_pixels) ? body.reference_pixels : null,
+            referencePalette: bool(body.use_dataset, false) && !referencePng
+              ? dataset.randomPalette() : null,
           });
           return sendJson(res, 200, {
             image: `data:image/png;base64,${result.png.toString('base64')}`,
@@ -721,6 +727,60 @@ function createApp(options = {}) {
         } catch (err) {
           return sendJson(res, err.code === 'ADULTS_ONLY' ? 403 : 400, { error: err.message });
         }
+      }
+      /* image training dataset (rectangleworm/real_photos_ref) */
+      if (method === 'GET' && route === '/dataset') {
+        return sendJson(res, 200, dataset.stats());
+      }
+      if (method === 'GET' && route === '/dataset/shards') {
+        return sendJson(res, 200, { repo: dataset.repo, shards: await dataset.listShards() });
+      }
+      if (method === 'POST' && route === '/dataset/fetch') {
+        let shard = asString(body.shard).trim();
+        if (!shard) {
+          const shards = await dataset.listShards();
+          const filter = asString(body.filter).toLowerCase();
+          shard = shards.find((s) => !filter || s.toLowerCase().includes(filter)) || shards[0];
+        }
+        if (!shard) return sendJson(res, 404, { error: 'No shards found in dataset.' });
+        const result = await dataset.fetchShard(shard, {
+          maxImages: parseNumber(body.max_images, 500),
+        });
+        return sendJson(res, 200, { ...result, stats: dataset.stats() });
+      }
+      if (method === 'GET' && route === '/train/datasets') {
+        return sendJson(res, 200, {
+          text: Object.entries(TEXT_DATASETS).map(([name, d]) => ({ name, repo: d.repo, license: d.license })),
+          image: Object.entries(IMAGE_DATASETS).map(([name, d]) => ({ name, repo: d.repo, license: d.license })),
+          own_database: { enabled: knowledgeState.enabled, entries: (knowledgeState.entries || []).length },
+        });
+      }
+      if (method === 'POST' && route === '/train/dataset') {
+        const result = await trainTextDataset(brain, asString(body.name), {
+          rows: Math.min(parseNumber(body.rows, 500), 10000),
+        });
+        return sendJson(res, 200, { ...result, brain: brain.stats() });
+      }
+      if (method === 'POST' && route === '/train/from_database') {
+        const entries = knowledgeState.entries || [];
+        if (!entries.length) {
+          return sendJson(res, 400, { error: 'No database knowledge pulled yet. Set KNOWLEDGE_MONGODB_URI/DB and refresh /sources first.' });
+        }
+        let trained = 0;
+        for (const entry of entries) {
+          const text = asString(entry.text || entry);
+          if (text.length >= 20) { brain.train(text.slice(0, 4000), 'dataset:mcf'); trained += 1; }
+        }
+        return sendJson(res, 200, { trained, brain: brain.stats() });
+      }
+      if (method === 'POST' && route === '/dataset/fetch_rows') {
+        const result = await fetchImageDataset(dataset, asString(body.name), {
+          rows: Math.min(parseNumber(body.rows, 100), 2000),
+        });
+        return sendJson(res, 200, { ...result, stats: dataset.stats() });
+      }
+      if (method === 'POST' && route === '/dataset/export_lora') {
+        return sendJson(res, 200, dataset.exportLora());
       }
       /* character referencing: save once, generate consistently */
       if (method === 'POST' && route === '/character') {

@@ -679,3 +679,93 @@ test('holographic interface assets serve and voice engine is original', async (t
   const traversal = await fetch(base + '/js/../server.js');
   assert.notEqual(traversal.status, 200);
 });
+
+test('image dataset library ingests tar shards, palettes, LoRA export', async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatasetLibrary, captionFor } = require('../src/dataset');
+  const { generateImage } = require('../src/image');
+  const png = generateImage('king flexing in the arena', { width: 256, height: 256 }).png;
+  // Build a minimal ustar with one PNG + one JPG entry.
+  const tarEntry = (name, data) => {
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100);
+    header.write(data.length.toString(8).padStart(11, '0') + '\0', 124, 12);
+    header.write('0', 156, 1);
+    const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512);
+    data.copy(padded);
+    return Buffer.concat([header, padded]);
+  };
+  const tar = Buffer.concat([
+    tarEntry('anatomy_gesture_folds/male_pose_01.png', png),
+    tarEntry('anatomy_gesture_folds/male_pose_02.jpg', Buffer.from([0xff, 0xd8, 0xff])),
+    Buffer.alloc(1024),
+  ]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-dataset-'));
+  const lib = new DatasetLibrary({ dir });
+  const result = lib.ingestTar(tar, 'anatomy_gesture_folds/test_shard.tar');
+  assert.equal(result.images, 2);
+  assert.equal(lib.stats().images, 2);
+  assert.equal(lib.stats().with_palette, 1);
+  assert.ok(lib.randomPalette(0.5));
+  assert.match(captionFor('anatomy_gesture_folds/male_pose_01.png'), /reference photo/);
+  const exported = lib.exportLora();
+  assert.equal(exported.exported, 2);
+  assert.ok(fs.existsSync(path.join(exported.dir, 'male_pose_01.txt')));
+  // Endpoint surface with the injected library.
+  const { base } = await startApp(t, { DATASET_DIR: dir });
+  const stats = await (await fetch(base + '/dataset')).json();
+  assert.equal(stats.repo, 'rectangleworm/real_photos_ref');
+  assert.equal(stats.images, 2);
+  const img = await post(base, '/generate_image', {
+    prompt: 'king in a cave', use_dataset: true, width: 256, height: 256,
+  });
+  assert.equal(img.status, 200);
+  assert.ok(img.json.reference_palette);
+});
+
+test('dataset registry: text training, image rows, MCF training', async (t) => {
+  const { TEXT_DATASETS, IMAGE_DATASETS, trainTextDataset, fetchImageDataset } =
+    require('../src/datasets-registry');
+  assert.deepEqual(Object.keys(TEXT_DATASETS), ['oasst2', 'ultrachat', 'dolly']);
+  assert.ok(IMAGE_DATASETS['synthetic-characters']);
+  assert.ok(IMAGE_DATASETS['synthetic-poses']);
+  const rowsFor = (repo) => {
+    if (repo.includes('oasst2')) return [{ lang: 'en', text: 'Wrestling training takes patience and steady practice every single week.' }, { lang: 'de', text: 'ignoriert' }];
+    if (repo.includes('ultrachat')) return [{ messages: [{ role: 'user', content: 'How do I train?' }, { role: 'assistant', content: 'Start light, focus on technique, and build up gradually over time.' }] }];
+    if (repo.includes('dolly')) return [{ instruction: 'Explain a suplex', context: '', response: 'A suplex lifts the opponent and throws them backward onto the mat.' }];
+    if (repo.includes('synthetic-characters')) return [{ image: { src: 'https://cdn.example/char.jpg' }, synthetic_part: 'adult male wrestler, arms crossed' }];
+    return [{ image: { src: 'https://cdn.example/pose.jpg' }, caption: 'standing pose, arms raised' }];
+  };
+  const fakeFetch = async (url) => {
+    if (url.includes('datasets-server')) {
+      const repo = decodeURIComponent(new URL(url).searchParams.get('dataset'));
+      return { ok: true, status: 200, json: async () => ({ rows: rowsFor(repo).map((row) => ({ row })) }) };
+    }
+    return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff]).buffer };
+  };
+  const { createBrain } = require('../src/brain');
+  const brain = createBrain({ file: null });
+  await brain.init();
+  for (const name of ['oasst2', 'ultrachat', 'dolly']) {
+    const result = await trainTextDataset(brain, name, { rows: 2, fetchImpl: fakeFetch });
+    assert.equal(result.trained, 1, name);
+  }
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { DatasetLibrary } = require('../src/dataset');
+  const lib = new DatasetLibrary({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'jax-img-')) });
+  for (const name of ['synthetic-characters', 'synthetic-poses']) {
+    const result = await fetchImageDataset(lib, name, { rows: 1, fetchImpl: fakeFetch });
+    assert.equal(result.added, 1, name);
+  }
+  assert.equal(lib.index[0].caption, 'adult male wrestler, arms crossed');
+  const { base } = await startApp(t);
+  const list = await (await fetch(base + '/train/datasets')).json();
+  assert.equal(list.text.length, 3);
+  assert.equal(list.image.length, 3);
+  const noDb = await post(base, '/train/from_database', {});
+  assert.equal(noDb.status, 400);
+});

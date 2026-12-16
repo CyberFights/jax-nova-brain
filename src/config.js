@@ -43,6 +43,10 @@ function loadConfig(env = process.env) {
       timeoutMs: int(env.QWEN_TIMEOUT_MS, 120000),
     },
     // Optional photo engine (FLUX.1-schnell local, off by default).
+    dataset: {
+      repo: env.DATASET_REPO || 'rectangleworm/real_photos_ref',
+      dir: env.DATASET_DIR || './data/dataset',
+    },
     photo: {
       enabled: bool(env.PHOTO_ENABLED, false),
       serverUrl: env.PHOTO_SERVER_URL || '',
