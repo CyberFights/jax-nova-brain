@@ -29,7 +29,12 @@ const pick = (arr, seed) => arr[hash(seed) % arr.length];
 
 function contract(text) {
   let out = text;
-  for (const [re, rep] of CONTRACTIONS) out = out.replace(re, rep);
+  for (const [re, rep] of CONTRACTIONS) {
+    // Never contract a stranded verb: "who you are, and..." must not
+    // become "who you're, and...". Only contract when a word follows.
+    const guarded = new RegExp(`${re.source}(?=\\s+\\w)`, re.flags);
+    out = out.replace(guarded, rep);
+  }
   return out;
 }
 

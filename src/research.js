@@ -89,6 +89,23 @@ async function searchBing(fetchImpl, query, timeoutMs) {
   }
   return results;
 }
+async function searchRapidApiGoogle(fetchImpl, query, timeoutMs, apiKey) {
+  const host = 'google-search74.p.rapidapi.com';
+  const url = `https://${host}/?query=${encodeURIComponent(query)}&limit=10&related_keywords=true`;
+  const res = await fetchImpl(url, {
+    headers: { 'x-rapidapi-host': host, 'x-rapidapi-key': apiKey },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  const items = json.results || json.items || json.organic || json.data || [];
+  return items.map((item) => ({
+    title: stripTags(item.title || ''),
+    url: item.url || item.link || '',
+    snippet: stripTags(item.description || item.snippet || ''),
+    via: 'google-rapidapi',
+  })).filter((hit) => isPublicUrl(hit.url));
+}
 async function searchWikipedia(fetchImpl, query, timeoutMs) {
   const json = JSON.parse(await fetchText(fetchImpl,
     `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=${encodeURIComponent(query)}`,
@@ -169,7 +186,11 @@ async function research(query, options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs || 12000;
   const maxPages = options.maxPages || 6;
+  const rapidApiKey = options.rapidApiKey || process.env.RAPIDAPI_KEY || '';
   const providers = options.providers || [
+    ...(rapidApiKey
+      ? [['google-rapidapi', (f, q, t) => searchRapidApiGoogle(f, q, t, rapidApiKey)]]
+      : []),
     ['duckduckgo', searchDuckDuckGo],
     ['bing', searchBing],
     ['wikipedia', searchWikipedia],

@@ -183,14 +183,15 @@ test('AGENT_API_KEY locks the API but not /health', async (t) => {
   assert.equal((await fetch(base + '/health')).status, 200);
   // The bundled UI must be able to unlock itself, and every helper it
   // calls must exist (addMsg was undefined, breaking image/personality).
-  for (const page of ['/', '/personality']) {
-    const html = await (await fetch(base + page)).text();
-    assert.match(html, /apiFetch/);
-    assert.match(html, /authorization.*Bearer/);
-    assert.doesNotMatch(html, /await fetch\('\//);
-  }
+  const personality = await (await fetch(base + '/personality')).text();
+  assert.match(personality, /apiFetch/);
+  assert.match(personality, /authorization.*Bearer/);
+  // Holographic interface: lock screen takes the AGENT_API_KEY, app.js
+  // sends it as a Bearer token on every API call.
   const index = await (await fetch(base + '/')).text();
-  assert.match(index, /const addMsg =/);
+  assert.match(index, /lockCode/);
+  const appJs = await (await fetch(base + '/js/app.js')).text();
+  assert.match(appJs, /authorization: `Bearer/);
 });
 
 test('memory admin: inspect and clear', async (t) => {
@@ -614,4 +615,61 @@ test('discord live fixes: no echo/repeat, hows your day, creator recognised', as
   });
   assert.doesNotMatch(day.json.response, /Alright, Jax how's it going\? Alright/);
   assert.match(day.json.response, /day|quiet|complain|here/i);
+});
+
+test('discord casual phrasings: whats my name, up to, goodnight, stranded contraction', async (t) => {
+  const human = require('../src/human');
+  const creator = human.humanize("I know exactly who you are, and I won't forget it.",
+    { userMessage: 'Jax my name is Jeremy', history: [], mood: { label: 'warm' } });
+  assert.doesNotMatch(creator, /who you're/);
+  const { base } = await startApp(t);
+  await post(base, '/wrestling_chat', { user_id: 'casual', message: 'my name is Marcus' });
+  const name = await post(base, '/wrestling_chat', { user_id: 'casual', message: 'whats my name' });
+  assert.match(name.json.response, /Marcus/);
+  const upTo = await post(base, '/wrestling_chat', { user_id: 'casual', message: 'what are you up to tonight?' });
+  assert.doesNotMatch(upTo.json.response, /I'm Jax Nova\. Friendly/);
+  const night = await post(base, '/wrestling_chat', { user_id: 'casual', message: 'goodnight' });
+  assert.match(night.json.response, /take care|later|tomorrow|stranger/i);
+});
+
+test('research uses RapidAPI Google provider when RAPIDAPI_KEY is set', async () => {
+  const { research } = require('../src/research');
+  let seenHeaders = null;
+  const fakeFetch = async (url, opts = {}) => {
+    const text = (body) => ({ ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) });
+    if (url.includes('rapidapi')) {
+      seenHeaders = opts.headers;
+      return text(JSON.stringify({ results: [
+        { title: 'Nike', url: 'https://alpha.example/nike', description: 'Nike was founded in 1964 in Oregon.' },
+        { title: 'Nike history', url: 'https://beta.example/nike', description: 'Nike was founded in 1964, originally Blue Ribbon Sports.' },
+      ] }));
+    }
+    if (url.includes('duckduckgo') || url.includes('bing') || url.includes('wikipedia')) {
+      return url.includes('wikipedia')
+        ? text(JSON.stringify({ query: { search: [] } }))
+        : text('');
+    }
+    return text('<html><body><p>Nike was founded in 1964 in Oregon by Phil Knight and Bill Bowerman.</p></body></html>');
+  };
+  const result = await research('when was Nike founded', { fetchImpl: fakeFetch, rapidApiKey: 'test-key' });
+  assert.equal(seenHeaders['x-rapidapi-host'], 'google-search74.p.rapidapi.com');
+  assert.equal(seenHeaders['x-rapidapi-key'], 'test-key');
+  assert.ok(result.sources.some((s) => s.via === 'google-rapidapi'));
+  assert.equal(result.verified, true);
+});
+
+test('holographic interface assets serve and voice engine is original', async (t) => {
+  const { base } = await startApp(t);
+  for (const route of ['/', '/css/hud.css', '/js/app.js', '/js/audio.js', '/js/reactor.js', '/js/hud.js', '/js/stage3d.js']) {
+    const res = await fetch(base + route);
+    assert.equal(res.status, 200, route);
+  }
+  const index = await (await fetch(base + '/')).text();
+  assert.match(index, /JAX BRAIN/);
+  assert.match(index, /aiResearchBtn/);
+  const audio = await (await fetch(base + '/js/audio.js')).text();
+  assert.match(audio, /class Talker/);
+  assert.match(audio, /class Listener/);
+  const traversal = await fetch(base + '/js/../server.js');
+  assert.notEqual(traversal.status, 200);
 });

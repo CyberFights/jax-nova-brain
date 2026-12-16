@@ -299,7 +299,7 @@ happier. On Railway, expect to pay for that RAM.
 ## Internet research with verification
 
 `POST /research {query}` — or say "search for…", "research…", "look up…"
-in chat — searches DuckDuckGo, Bing and Wikipedia (keyless), fetches the
+in chat — searches Google via RapidAPI (when RAPIDAPI_KEY is set), DuckDuckGo, Bing and Wikipedia, fetches the
 top pages, and cross-checks candidate facts across independent domains:
 a claim is verified only when at least two different sites agree on its
 key terms and numbers. Only verified results are saved into the brain

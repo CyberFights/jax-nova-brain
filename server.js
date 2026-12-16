@@ -163,6 +163,7 @@ function createApp(options = {}) {
           ...(options.deps || {}),
           maxPages: config.research.maxPages,
           timeoutMs: config.research.timeoutMs,
+          rapidApiKey: config.research.rapidApiKey,
         });
         if (researchInfo.answer) {
           rawReply = researchInfo.verified
@@ -595,6 +596,17 @@ function createApp(options = {}) {
         return sendJson(res, 200, { name: 'Jax Nova', ok: true });
       }
     }
+    // Public static HUD assets (css/js), traversal-safe.
+    if (method === 'GET' && /^\/(css|js)\/[a-z0-9._-]+$/i.test(route)) {
+      const filePath = path.join(__dirname, 'public', route);
+      try {
+        const content = await fs.promises.readFile(filePath);
+        return sendBuffer(res, 200, content,
+          route.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
+      } catch {
+        return sendJson(res, 404, { error: 'Not found.' });
+      }
+    }
     if (method === 'GET' && route === '/health') {
       return sendJson(res, 200, {
         ok: true,
@@ -770,6 +782,7 @@ function createApp(options = {}) {
             ...(options.deps || {}),
             maxPages: config.research.maxPages,
             timeoutMs: config.research.timeoutMs,
+            rapidApiKey: config.research.rapidApiKey,
             save: bool(body.save, true),
           });
           return sendJson(res, 200, result);

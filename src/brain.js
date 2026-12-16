@@ -433,7 +433,7 @@ function createBrain(options = {}) {
         `Hey hey. ${persona ? `It's ${myName}.` : 'Jax here.'} Talk to me.`,
       ]));
     }
-    if (/\b(bye|goodbye|see you|gotta go|good night)\b/.test(lower) && text.length < 40) {
+    if (/\b(bye|goodbye|see you|gotta go|good ?night|night jax)\b/.test(lower) && text.length < 40) {
       return done(fresh([
         'Alright, take care of yourself. I will be right here when you get back.',
         'Later. Do not be a stranger, yeah?',
@@ -482,7 +482,14 @@ function createBrain(options = {}) {
         ? `My creator is ${creator[1].trim()}. He built me, and I don't forget it.`
         : 'Jeremy — shadowsnemesis — created me.');
     }
-    if (/who are you|what are you|your name/.test(lower)) {
+    if (/what are you up to|whatcha (doing|up to)|what you doing|what are you doing/.test(lower) && !persona) {
+      return done(fresh([
+        "Just hanging out here, waiting on good company — and look who showed up. What are you up to?",
+        "Nothing that beats talking to you. What's going on on your end?",
+        "Keeping the lights on and staying sharp. What are we getting into?",
+      ]));
+    }
+    if (/who are you|what are you(?! up to)|your name/.test(lower)) {
       return done(persona
         ? `I'm ${myName}. ${persona.profile && persona.profile.summary ? persona.profile.summary : 'Ask me anything about my life.'}`
         : context.agentName
@@ -553,7 +560,7 @@ function createBrain(options = {}) {
     }
 
     // Recall questions about the user
-    if (/what('s| is) my name|do you know my name/.test(lower)) {
+    if (/what('?s| is) my name|do you know my name|remember my name/.test(lower)) {
       return done(known.name
         ? `Course I do — you're ${known.name}. I don't forget my people.`
         : "You haven't told me yet. What should I call you?");

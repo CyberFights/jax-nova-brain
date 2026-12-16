@@ -57,6 +57,7 @@ function loadConfig(env = process.env) {
       auto: bool(env.RESEARCH_AUTO, true),
       maxPages: int(env.RESEARCH_MAX_PAGES, 6),
       timeoutMs: int(env.RESEARCH_TIMEOUT_MS, 12000),
+      rapidApiKey: env.RAPIDAPI_KEY || '',
     },
     knowledge: {
       uri: env.KNOWLEDGE_MONGODB_URI || '',

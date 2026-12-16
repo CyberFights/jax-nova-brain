@@ -1,239 +1,353 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="arc" data-style="torus" data-density="tactical">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jax Nova</title>
-<style>
-  * { box-sizing: border-box; }
-  body { margin:0; font-family: system-ui, sans-serif; background:#020812; color:#dff3ff;
-    background-image: radial-gradient(900px 500px at 50% -10%, rgba(0,170,255,.25), transparent),
-      linear-gradient(rgba(0,170,255,.05) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(0,170,255,.05) 1px, transparent 1px);
-    background-size: auto, 42px 42px, 42px 42px; min-height:100vh; }
-  main { max-width: 820px; margin: 0 auto; padding: 20px 16px 40px; }
-  h1 { letter-spacing:.35em; font-size:22px; text-align:center; color:#7fdcff;
-    text-shadow:0 0 18px rgba(0,200,255,.8); margin:18px 0 4px; }
-  .sub { text-align:center; color:#8fb8cc; font-size:13px; margin-bottom:18px; }
-  .bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
-  select, input { background:rgba(0,40,70,.55); color:#dff3ff; border:1px solid rgba(0,200,255,.45);
-    border-radius:8px; padding:9px 11px; font-size:14px; }
-  select:focus, input:focus { outline:2px solid rgba(0,200,255,.6); }
-  #log { border:1px solid rgba(0,200,255,.35); border-radius:14px; padding:16px; min-height:46vh;
-    background:rgba(0,20,40,.45); box-shadow:0 0 32px rgba(0,160,255,.15) inset; overflow-y:auto; }
-  .msg { margin:0 0 14px; line-height:1.5; white-space:pre-wrap; }
-  .msg b { color:#7fdcff; letter-spacing:.08em; font-size:12px; display:block; margin-bottom:2px; }
-  .msg.user b { color:#ffd27f; }
-  .msg.meta { color:#8fb8cc; font-size:13px; }
-  form { display:flex; gap:8px; margin-top:12px; }
-  form input { flex:1; }
-  button { background:rgba(0,140,220,.25); color:#dff3ff; border:1px solid rgba(0,200,255,.7);
-    border-radius:8px; padding:9px 18px; font-size:14px; cursor:pointer; }
-  button:hover { background:rgba(0,170,255,.4); }
-  button:disabled { opacity:.5; cursor:wait; }
-  a { color:#7fdcff; }
-  .links { text-align:center; margin-top:16px; font-size:13px; color:#8fb8cc; }
-</style>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Jax Nova — Holographic Interface</title>
+<meta name="description" content="Jax Nova: holographic voice interface for his own brain — chat, battle, research, image generation." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='none' stroke='%235ff3ff' stroke-width='3' opacity='.5'/%3E%3Ccircle cx='32' cy='32' r='15' fill='%235ff3ff' opacity='.85'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23eaffff'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/css/hud.css" />
 </head>
 <body>
-<main>
-  <h1>JAX NOVA</h1>
-  <div class="sub">Jax Nova — its own brain, no outside AI. Chat, battle, UGCW, and train it below.</div>
-  <div class="sub" id="brainstats"></div>
-  <div class="bar">
-    <select id="mode">
-      <option value="/wrestling_chat">Chat</option>
-      <option value="/wrestling_bot">Battle</option>
-      <option value="/ugcw_rp">UGCW RP</option>
-    </select>
-    <input id="user" placeholder="user_id" value="jj" size="14">
-    <input id="persona" placeholder="persona (optional)" size="18">
-    <label style="align-self:center;font-size:13px"><input type="checkbox" id="battle" checked> in battle</label>
+
+<!-- ───────────────────────────── atmospheric layers ───────────────────────────── -->
+<canvas class="fx-layer fx-stage3d" id="fxStage3d" aria-hidden="true"></canvas>
+<div class="fx-layer fx-grid" aria-hidden="true"></div>
+<div class="fx-layer fx-vignette" aria-hidden="true"></div>
+<div class="fx-layer fx-scanlines" aria-hidden="true"></div>
+<div class="fx-layer fx-noise" aria-hidden="true"></div>
+<div class="fx-layer fx-flare" id="fxFlare" aria-hidden="true"></div>
+
+<!-- access lock (only shown when the server has JAX_ACCESS_CODE set) -->
+<div class="lock" id="lock" hidden>
+  <div class="lock-core">
+    <div class="lock-glyph" aria-hidden="true">
+      <svg viewBox="0 0 48 48"><rect x="11" y="21" width="26" height="20" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M17 21v-6a7 7 0 0 1 14 0v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="24" cy="30" r="2.6" fill="currentColor"/><path d="M24 32.6v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </div>
+    <h2 class="lock-title">RESTRICTED INTERFACE</h2>
+    <p class="lock-sub">This station is access-controlled. Identify yourself and enter the operator code to bring the reactor online.</p>
+    <form class="lock-form" id="lockForm" autocomplete="off">
+      <label class="lock-field">
+        <span class="lock-label">operator</span>
+        <input id="lockUser" type="text" placeholder="your name" aria-label="Operator name" autocomplete="username"
+               maxlength="48" spellcheck="false" />
+      </label>
+      <div class="lock-row">
+        <label class="lock-field">
+          <span class="lock-label">access code</span>
+          <input id="lockCode" type="password" placeholder="••••••••" aria-label="Access code" autocomplete="current-password" />
+        </label>
+        <button type="submit" id="lockSubmit">UNLOCK</button>
+      </div>
+    </form>
+    <div class="lock-error" id="lockError" role="alert"></div>
+    <small class="lock-hint" id="lockHint">Your operator name selects your own memory — Jax remembers each name separately. Access code is the AGENT_API_KEY.</small>
   </div>
-  <div id="log"><p class="msg meta">Say something. In Battle / UGCW mode, describe your move — try “I slam you into the mat”.</p></div>
-  <form id="form">
-    <input id="text" placeholder="Message…" autocomplete="off" autofocus>
-    <button id="send">Send</button>
-  </form>
-  <form id="trainform" style="margin-top:22px">
-    <input id="traintext" placeholder="Teach the brain something… (paste text, it learns it)">
-    <button id="trainbtn">Train</button>
-  </form>
-  <form id="personalityform" style="margin-top:22px">
-    <input id="defaultpersonality" placeholder="Default personality system prompt… e.g. You are Shadow, a cocky heel champion. Keep answers brief. Always say \"Bow down.\"">
-    <button id="savepersonality">Save personality</button>
-  </form>
-  <form id="imgform" style="margin-top:22px">
-    <input id="imgprompt" placeholder="Generate an image… e.g. bearded king wrestler flexing in a cave">
-    <button id="imgbtn">Generate</button>
-  </form>
-  <div class="row" style="margin-top:8px;flex-wrap:wrap">
-    <label style="font-size:13px">Reference image <input type="file" id="refimg" accept="image/*"></label>
-    <input id="charname" placeholder="character name (optional)" size="18">
-    <button id="savechar" type="button">Save character</button>
-    <label style="font-size:13px"><input type="checkbox" id="nsfw"> NSFW (18+)</label>
+</div>
+
+<!-- boot sequence -->
+<div class="boot" id="boot">
+  <div class="boot-core">
+    <div class="boot-ring"><span></span><span></span><span></span></div>
+    <div class="boot-title">JAX&nbsp;NOVA</div>
+    <div class="boot-sub">HOLOGRAPHIC INTERFACE · MK VII</div>
+    <pre class="boot-log" id="bootLog"></pre>
+    <button class="boot-enter" id="bootEnter" hidden>ENTER THE DISPLAY</button>
+    <div class="boot-hint" id="bootHint">click reactor or press <kbd>Space</kbd> to wake</div>
   </div>
-  <img id="genimg" alt="" style="max-width:100%;border-radius:12px;margin-top:12px;display:none">
-  <div class="links"><a href="/personality">Build a personality profile</a> · <a href="#" id="brainlink">brain stats</a> · <a href="/health">health</a></div>
-</main>
-<script>
-const log = document.getElementById('log');
-let stats = { health:100, stamina:100, head:0, ribs:0, arms:0, legs:0 };
-let self = { health:100, stamina:100, trapped:false };
-let opponent = { health:100, stamina:100, trapped:false };
-let target = null, repeated = 0;
+</div>
 
-function add(who, text, cls) {
-  const p = document.createElement('p');
-  p.className = 'msg ' + (cls || '');
-  if (who) { const b = document.createElement('b'); b.textContent = who; p.appendChild(b); }
-  p.appendChild(document.createTextNode(text));
-  log.appendChild(p); log.scrollTop = log.scrollHeight;
-}
+<!-- ───────────────────────────────── app shell ───────────────────────────────── -->
+<div class="shell" id="shell">
 
-const addMsg = (text, cls) => add('', text, cls);
+  <!-- header -->
+  <header class="hud-head panel-ghost">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+        <circle cx="20" cy="20" r="17" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 5" />
+        <circle cx="20" cy="20" r="11" fill="none" stroke="currentColor" stroke-width="1" opacity=".6" />
+        <circle cx="20" cy="20" r="5.5" fill="currentColor" />
+        <path d="M20 1v6M20 33v6M1 20h6M33 20h6" stroke="currentColor" stroke-width="1.4" />
+      </svg>
+      <div class="brand-text">
+        <span class="brand-name">JAX NOVA</span>
+        <span class="brand-tag" id="brandTag">MK VII · HOLO-UI</span>
+      </div>
+    </div>
 
-let apiKey = sessionStorage.getItem('jax_api_key') || '';
-async function apiFetch(url, options = {}, retry = true) {
-  const headers = new Headers(options.headers || {});
-  if (apiKey) headers.set('authorization', 'Bearer ' + apiKey);
-  const res = await fetch(url, { ...options, headers });
-  if (res.status === 401 && retry) {
-    const entered = prompt('This Jax Nova is locked. Enter your AGENT_API_KEY:');
-    if (entered && entered.trim()) {
-      apiKey = entered.trim();
-      sessionStorage.setItem('jax_api_key', apiKey);
-      return apiFetch(url, options, false);
-    }
-  }
-  return res;
-}
+    <div class="head-status">
+      <div class="chip" id="chipBrain" title="Language core"><i class="dot"></i><span>core</span></div>
+      <div class="chip" id="chipVoice" title="Voice engine"><i class="dot"></i><span>voice</span></div>
+      <div class="chip" id="chipMic" title="Microphone"><i class="dot"></i><span>mic</span></div>
+      <div class="chip" id="chipNet" title="Network"><i class="dot"></i><span>net</span></div>
+      <div class="chip" id="chipUser" title="Operator / memory"><i class="dot"></i><span>guest</span></div>
+    </div>
 
-async function showBrain(promptIfLocked = false) {
-  try {
-    const res = await apiFetch('/brain', {}, promptIfLocked);
-    if (!res.ok) {
-      document.getElementById('brainstats').textContent = 'Locked — send a message and enter your AGENT_API_KEY to unlock.';
-      return;
-    }
-    const b = await res.json();
-    document.getElementById('brainstats').textContent =
-      `Brain: ${b.model} · ${b.built_in_knowledge} built-in + ${b.learned_knowledge} learned knowledge · ${b.conversations} conversations · external AI: none`;
-  } catch {}
-}
-showBrain();
-document.getElementById('brainlink').addEventListener('click', (e) => { e.preventDefault(); showBrain(true); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+    <div class="clock">
+      <span id="clockTime">--:--</span>
+      <small id="clockDate">—</small>
+    </div>
+  </header>
 
-let refPixels = null;
-document.getElementById('refimg').addEventListener('change', (e) => {
-  const file = e.target.files[0];
-  if (!file) { refPixels = null; return; }
-  const img = new Image();
-  img.onload = () => {
-    const c = document.createElement('canvas'); c.width = 48; c.height = 48;
-    const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 48, 48);
-    const data = ctx.getImageData(0, 0, 48, 48).data;
-    refPixels = [];
-    for (let i = 0; i < data.length; i += 4) refPixels.push(data[i], data[i+1], data[i+2]);
-    addMsg('Reference image loaded — its colours and mood will style the next generation.', 'meta');
-  };
-  img.src = URL.createObjectURL(file);
-});
-document.getElementById('savechar').addEventListener('click', async () => {
-  const name = document.getElementById('charname').value.trim();
-  if (!name) return addMsg('Name the character first.', 'meta');
-  const res = await apiFetch('/character', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user_id: document.getElementById('user').value || 'jj', name,
-      description: document.getElementById('imgprompt').value, reference_pixels: refPixels }) });
-  const data = await res.json().catch(() => ({}));
-  addMsg(res.ok ? `Character saved: ${name}. Generate with that name in the character box to reuse him.`
-    : 'Save failed: ' + (data.error || res.status), 'meta');
-});
-document.getElementById('imgform').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const prompt = document.getElementById('imgprompt').value.trim();
-  if (!prompt) return;
-  addMsg('Generating…', 'meta');
-  const res = await apiFetch('/generate_image', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ prompt, user_id: document.getElementById('user').value || 'jj',
-      character: document.getElementById('charname').value.trim() || undefined,
-      nsfw: document.getElementById('nsfw').checked, reference_pixels: refPixels }) });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) return addMsg('Generation failed: ' + (data.error || res.status), 'meta');
-  const img = document.getElementById('genimg');
-  img.src = data.image; img.style.display = 'block';
-  addMsg(`Done — scene: ${data.scene}, seed ${data.seed}, engine: ${data.engine} (own renderer, no outside model).`, 'meta');
-});
-document.getElementById('personalityform').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const res = await apiFetch('/default_personality', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user_id: document.getElementById('user').value || 'jj',
-      system_prompt: document.getElementById('defaultpersonality').value }) });
-  addMsg(res.ok ? 'Default personality saved — every chat now uses it unless overridden.'
-    : 'Save failed: ' + res.status, 'meta');
-});
-document.getElementById('trainform').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const el = document.getElementById('traintext');
-  const text = el.value.trim();
-  if (!text) return;
-  el.value = '';
-  const res = await apiFetch('/train', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text }),
-  });
-  const data = await res.json();
-  add('BRAIN', res.ok
-    ? `Learned ${data.trained.sentences} sentence(s). I now know ${data.learned_knowledge} taught entries — ask me about it.`
-    : 'Training failed: ' + (data.error || res.status), 'meta');
-  showBrain();
-});
+  <!-- left rail -->
+  <aside class="rail rail-left">
+    <section class="panel" data-panel="telemetry">
+      <div class="panel-head"><h3>REACTOR TELEMETRY</h3><span class="panel-badge" id="telemetryState">STANDBY</span></div>
+      <div class="metric"><label>OUTPUT</label><div class="bar"><i id="barOutput"></i></div><b id="valOutput">00%</b></div>
+      <div class="metric"><label>COHERENCE</label><div class="bar"><i id="barCoherence"></i></div><b id="valCoherence">00%</b></div>
+      <div class="metric"><label>THERMAL</label><div class="bar warm"><i id="barThermal"></i></div><b id="valThermal">00%</b></div>
+      <div class="metric"><label>LATENCY</label><div class="bar cool"><i id="barLatency"></i></div><b id="valLatency">— ms</b></div>
+      <div class="spark-wrap"><canvas id="spark" width="260" height="46"></canvas></div>
+    </section>
 
-document.getElementById('form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const textEl = document.getElementById('text');
-  const message = textEl.value.trim();
-  if (!message) return;
-  textEl.value = '';
-  add('YOU', message, 'user');
-  const btn = document.getElementById('send');
-  btn.disabled = true;
-  const mode = document.getElementById('mode').value;
-  const body = {
-    user_id: document.getElementById('user').value.trim() || 'jj',
-    message,
-    in_battle: document.getElementById('battle').checked,
-    stats, self, opponent,
-    previous_target: target, repeated_count: repeated,
-  };
-  const persona = document.getElementById('persona').value.trim();
-  if (persona && mode === '/wrestling_chat') body.person_name = persona;
-  try {
-    const res = await apiFetch(mode, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.details || data.error || ('HTTP ' + res.status));
-    add('JAX NOVA', data.response);
-    if (data.updated_stats) {
-      stats = data.updated_stats;
-      target = data.meta.target; repeated = data.meta.repeated_count;
-      add('STATS', `Health ${Math.round(stats.health)}% · Stamina ${Math.round(stats.stamina)}% · Head ${Math.round(stats.head)} · Ribs ${Math.round(stats.ribs)} · Arms ${Math.round(stats.arms)} · Legs ${Math.round(stats.legs)}`, 'meta');
-    }
-    if (data.meta && data.meta.self) {
-      self = data.meta.self; opponent = data.meta.opponent;
-      add('STATS', `You ${Math.round(self.health)}% HP · Jax ${Math.round(opponent.health)}% HP`, 'meta');
-    }
-  } catch (err) {
-    add('ERROR', err.message, 'meta');
-  } finally {
-    btn.disabled = false;
-    showBrain();
-    textEl.focus();
-  }
-});
-</script>
+    <section class="panel" data-panel="signal">
+      <div class="panel-head"><h3>VOICE SIGNAL</h3><span class="panel-badge live" id="signalBadge">IDLE</span></div>
+      <canvas id="waveform" width="520" height="96"></canvas>
+      <div class="signal-meta">
+        <span>INPUT <b id="micGain">—</b></span>
+        <span>ENGINE <b id="ttsEngine">—</b></span>
+      </div>
+    </section>
+
+    <section class="panel" data-panel="log">
+      <div class="panel-head"><h3>EVENT LOG</h3><span class="panel-badge">LOCAL</span></div>
+      <ul class="event-log" id="eventLog"></ul>
+    </section>
+  </aside>
+
+  <!-- core -->
+  <main class="core">
+    <div class="reactor-wrap" id="reactorWrap" role="button" tabindex="0" aria-label="Reactor — click to wake Jax">
+      <div class="reactor-pedestal" aria-hidden="true"></div>
+      <canvas id="reactor"></canvas>
+      <div class="reactor-ticks" aria-hidden="true"></div>
+      <div class="reactor-label">
+        <div class="state" id="stateLabel">STANDBY</div>
+        <div class="state-sub" id="stateSub">say “Hey Jax”</div>
+      </div>
+      <div class="ring-ring" aria-hidden="true"></div>
+    </div>
+
+    <div class="transcript" id="transcript">
+      <div class="utterance" id="utteranceUser" hidden><span class="who">YOU</span><p></p></div>
+      <div class="utterance jax" id="utteranceJax" hidden><span class="who">JAX</span><p></p></div>
+      <div class="interim" id="interim" hidden><span class="caret"></span><span class="interim-text"></span></div>
+    </div>
+
+    <form class="console" id="consoleForm" autocomplete="off">
+      <span class="prompt-glyph">▸</span>
+      <input id="consoleInput" type="text" placeholder="Type a command — or say “Hey Jax”" spellcheck="false" aria-label="Text command" />
+      <button type="button" class="mic-btn" id="micBtn" title="Listen (M)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v5.5A3.5 3.5 0 0 0 12 15Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"/></svg>
+      </button>
+      <button type="submit" class="send-btn" title="Send (Enter)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6"/></svg>
+      </button>
+    </form>
+
+    <div class="quick-actions" id="quickActions">
+      <button data-cmd="what can you do">help</button>
+      <button data-cmd="research who won the first WrestleMania main event">research</button>
+      <button data-cmd="generate an image of a crowned king flexing in an arena with fire">image</button>
+      <button data-cmd="what do you think about wrestling?">opinions</button>
+      <button data-cmd="who created you?">creator</button>
+    </div>
+  </main>
+
+  <!-- right rail -->
+  <aside class="rail rail-right">
+    <section class="panel display-panel" data-panel="display">
+      <div class="panel-head">
+        <h3>DISPLAY</h3>
+        <div class="panel-tools">
+          <button class="mini" id="clearDisplay" title="Clear display">clear</button>
+          <span class="panel-badge" id="displayCount">0</span>
+        </div>
+      </div>
+      <div class="display-stack" id="displayStack">
+        <div class="display-empty" id="displayEmpty">
+          <div class="empty-glyph">◍</div>
+          <p>Awaiting output.</p>
+          <small>Ask Jax for weather, news, an image, or anything on the web.</small>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" data-panel="ai-options">
+      <div class="panel-head"><h3>JAX BRAIN</h3><span class="panel-badge" id="brainBadge">OWN BRAIN</span></div>
+      <div class="field"><label>Mode</label>
+        <select id="aiMode" class="hud-select wide">
+          <option value="chat">Chat</option><option value="battle">Battle</option><option value="ugcw">UGCW RP</option>
+        </select></div>
+      <div class="field"><label>Persona (optional)</label>
+        <input id="aiPersona" type="text" placeholder="saved persona name" spellcheck="false" /></div>
+      <div class="field"><label>Train his brain</label>
+        <input id="aiTrain" type="text" placeholder="teach him a fact…" spellcheck="false" />
+        <button class="mini" id="aiTrainBtn" type="button">train</button></div>
+      <div class="field"><label>Research (cross-verified)</label>
+        <input id="aiResearch" type="text" placeholder="search the internet…" spellcheck="false" />
+        <button class="mini" id="aiResearchBtn" type="button">research</button></div>
+      <div class="field"><label>Generate image</label>
+        <input id="aiImage" type="text" placeholder="a crowned king in a cave…" spellcheck="false" />
+        <input id="aiCharacter" type="text" placeholder="character name (optional)" spellcheck="false" />
+        <label class="lock-label"><input id="aiNsfw" type="checkbox" /> NSFW 18+</label>
+        <input id="aiReference" type="file" accept="image/png,image/jpeg,image/webp" />
+        <button class="mini" id="aiImageBtn" type="button">generate</button>
+        <button class="mini" id="aiSaveCharacterBtn" type="button">save character</button></div>
+      <div class="field"><label>Default personality</label>
+        <input id="aiPersonality" type="text" placeholder="system prompt…" spellcheck="false" />
+        <button class="mini" id="aiPersonalityBtn" type="button">save personality</button></div>
+      <div class="field"><label>Brain stats</label>
+        <pre class="sys-report" id="brainStats">—</pre>
+        <button class="mini" id="aiStatsBtn" type="button">refresh</button></div>
+    </section>
+
+    <section class="panel" data-panel="timers">
+      <div class="panel-head"><h3>TIMERS &amp; NOTES</h3><span class="panel-badge" id="noteCount">0</span></div>
+      <div class="timer-list" id="timerList"></div>
+      <ul class="note-list" id="noteList"></ul>
+    </section>
+  </aside>
+
+  <!-- dock -->
+  <footer class="dock">
+    <div class="dock-group" role="group" aria-label="Theme">
+      <span class="dock-label">THEME</span>
+      <div class="swatches" id="themeSwatches">
+        <button class="swatch" data-theme="arc" style="--sw:#5ff3ff;--sw2:#ffb545" title="Arc — cyan &amp; gold"></button>
+        <button class="swatch" data-theme="mark3" style="--sw:#ff5545;--sw2:#ffc25c" title="Mark III — red &amp; gold"></button>
+        <button class="swatch" data-theme="stealth" style="--sw:#9aa7ff;--sw2:#c8d4ff" title="Stealth — violet"></button>
+        <button class="swatch" data-theme="ultron" style="--sw:#59ffa8;--sw2:#e6ff70" title="Ultron — green"></button>
+        <button class="swatch" data-theme="vibranium" style="--sw:#c07bff;--sw2:#7be0ff" title="Vibranium — purple &amp; ice"></button>
+        <button class="swatch" data-theme="quantum" style="--sw:#ff7ad9;--sw2:#ffd166" title="Quantum — rose &amp; amber"></button>
+      </div>
+    </div>
+
+    <div class="dock-group">
+      <span class="dock-label">REACTOR</span>
+      <select id="styleSelect" class="hud-select" aria-label="Reactor visual style">
+        <option value="torus">Torus</option>
+        <option value="hex">Hex Array</option>
+        <option value="plasma">Plasma</option>
+        <option value="wave">Waveform</option>
+        <option value="minimal">Minimal</option>
+      </select>
+    </div>
+
+    <div class="dock-group">
+      <span class="dock-label">DENSITY</span>
+      <select id="densitySelect" class="hud-select" aria-label="Interface density">
+        <option value="minimal">Minimal</option>
+        <option value="tactical">Tactical</option>
+        <option value="full">Full</option>
+      </select>
+    </div>
+
+    <div class="dock-group dock-buttons">
+      <button class="hud-btn" id="btnWake" title="Toggle wake word (W)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg><span>WAKE</span>
+      </button>
+      <button class="hud-btn" id="btnMute" title="Mute voice (X)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M17 9l4 6M21 9l-4 6" class="slash"/></svg><span>MUTE</span>
+      </button>
+      <button class="hud-btn" id="btnFull" title="Fullscreen (F)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 15v5h-5M20 9V4h-5M4 15v5h5"/></svg><span>FULL</span>
+      </button>
+      <button class="hud-btn" id="btnSettings" title="Settings (,)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>CONFIG</span>
+      </button>
+    </div>
+
+    <div class="dock-status" id="dockStatus">initialising…</div>
+  </footer>
+</div>
+
+<!-- ───────────────────────────── settings drawer ───────────────────────────── -->
+<div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="Configuration">
+  <div class="drawer-head">
+    <h2>INTERFACE CONFIG</h2>
+    <button class="mini" id="closeDrawer">close ✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="field">
+      <label>Operator</label>
+      <div class="lock-row">
+        <input id="setUser" type="text" placeholder="your name" maxlength="48" spellcheck="false" aria-label="Operator name" />
+        <button class="mini" id="applyUser" type="button">switch</button>
+      </div>
+      <small>Your own memory key. Switching starts a fresh conversation thread.</small>
+    </div>
+
+    <div class="field">
+      <label>Wake word</label>
+      <input id="setWake" type="text" value="hey jax" />
+      <small>Recognised locally by the browser. Try “hey jax”, “jax”, “nova”.</small>
+    </div>
+
+    <div class="field">
+      <label>Voice</label>
+      <select id="setVoice" class="hud-select wide"><option>loading…</option></select>
+      <small id="voiceHint">Browser voices are used unless an ElevenLabs key is present.</small>
+    </div>
+
+    <div class="field two">
+      <div><label>Speech rate</label><input id="setRate" type="range" min="0.6" max="1.4" step="0.05" value="1" /></div>
+      <div><label>Pitch</label><input id="setPitch" type="range" min="0.5" max="1.5" step="0.05" value="0.95" /></div>
+    </div>
+
+    <div class="field toggle-row">
+      <div><label>Auto-listen after reply</label><small>Keep the mic hot for a follow-up.</small></div>
+      <button class="toggle" id="setAutoListen" aria-pressed="true"></button>
+    </div>
+    <div class="field toggle-row">
+      <div><label>Speak responses</label><small>Turn off for silent operation.</small></div>
+      <button class="toggle" id="setSpeak" aria-pressed="true"></button>
+    </div>
+    <div class="field toggle-row">
+      <div><label>Reactor audio reactivity</label><small>Pulse with your voice and Jax's.</small></div>
+      <button class="toggle" id="setReactive" aria-pressed="true"></button>
+    </div>
+    <div class="field toggle-row">
+      <div><label>Ambient particles</label><small>Extra holographic dust.</small></div>
+      <button class="toggle" id="setParticles" aria-pressed="true"></button>
+    </div>
+
+    <div class="field">
+      <label>System report</label>
+      <pre class="sys-report" id="sysReport">—</pre>
+    </div>
+    <div class="field">
+      <label>Session</label>
+      <div class="drawer-actions">
+        <button class="hud-btn" id="btnHelp">COMMANDS</button>
+        <button class="hud-btn" id="btnReset">RESET ALL</button>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- ───────────────────────────── help / commands ───────────────────────────── -->
+<div class="modal-backdrop" id="helpBackdrop" hidden></div>
+<div class="modal" id="helpModal" hidden role="dialog" aria-label="Commands">
+  <div class="drawer-head">
+    <h2>COMMAND INDEX</h2>
+    <button class="mini" id="closeHelp">close ✕</button>
+  </div>
+  <div class="help-grid" id="helpGrid"></div>
+</div>
+
+<!-- ───────────────────────────── media lightbox ───────────────────────────── -->
+<div class="lightbox" id="lightbox" hidden>
+  <button class="lightbox-close" id="lightboxClose" title="Close">✕</button>
+  <div class="lightbox-stage" id="lightboxStage"></div>
+  <div class="lightbox-caption" id="lightboxCaption"></div>
+</div>
+
+<div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+<script type="module" src="/js/stage3d.js"></script>
+<script type="module" src="/js/app.js"></script>
 </body>
 </html>

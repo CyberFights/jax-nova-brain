@@ -1,0 +1,311 @@
+/**
+ * Jax Nova holographic interface — recreated from CyberFights/jax-nova.
+ * Voice (audio.js: Talker + Listener, wake word "Hey Jax") is the
+ * original, untouched. The brain behind it is this AI: own brain chat,
+ * battle/UGCW modes, personas, training, cross-verified research,
+ * image generation with reference/character/NSFW, default personality.
+ */
+import { Reactor } from './reactor.js';
+import { Hud } from './hud.js';
+import { Talker, Listener, MicMeter } from './audio.js';
+
+const $ = (s) => document.querySelector(s);
+const state = {
+  user: localStorage.getItem('jax.user') || 'jj',
+  apiKey: sessionStorage.getItem('jax.apiKey') || '',
+  speak: true,
+  autoListen: true,
+  wake: true,
+};
+
+const reactor = new Reactor($('#reactor'));
+const hud = new Hud({ onTheme: () => reactor.readColors() });
+const talker = new Talker({
+  onLevel: (v) => reactor.setLevel(v),
+  onState: (s) => setState(s === 'speaking' ? 'speaking' : 'idle'),
+});
+const listener = new Listener({
+  wakeWords: ['hey jax', 'hey nova', 'jax'],
+  onWake: () => setState('listening'),
+  onCommand: (text) => { if (text) sendChat(text); },
+  onInterim: (text) => {
+    const el = $('#interim');
+    el.hidden = !text;
+    el.querySelector('.interim-text').textContent = text || '';
+  },
+  onStateChange: (s) => { if (s === 'wake') setState('wake'); },
+  onError: () => {},
+});
+try { new MicMeter(); } catch { /* meter optional */ }
+
+function setState(s) {
+  reactor.setState(s === 'wake' ? 'idle' : s);
+  hud.setStateLabel(s);
+  document.body.classList.remove('listening', 'thinking', 'speaking');
+  if (['listening', 'thinking', 'speaking'].includes(s)) document.body.classList.add(s);
+}
+function log(text) {
+  const li = document.createElement('li');
+  li.textContent = `${new Date().toLocaleTimeString()} ${text}`;
+  $('#eventLog')?.prepend(li);
+}
+function showUtterance(who, text) {
+  const el = who === 'you' ? $('#utteranceUser') : $('#utteranceJax');
+  el.hidden = false;
+  el.querySelector('p').textContent = text;
+}
+function displayCard(title, bodyHtml) {
+  $('#displayEmpty')?.remove();
+  const card = document.createElement('div');
+  card.className = 'display-card';
+  card.innerHTML = `<h4></h4><div></div>`;
+  card.querySelector('h4').textContent = title;
+  card.querySelector('div').innerHTML = bodyHtml;
+  $('#displayStack').prepend(card);
+  $('#displayCount').textContent = String($('#displayStack').children.length);
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: {
+      'content-type': 'application/json',
+      ...(state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  if (res.status === 401) {
+    $('#lock').hidden = false;
+    throw new Error('locked — enter the access code (AGENT_API_KEY)');
+  }
+  return res;
+}
+const apiJson = async (path, body) => {
+  const res = await api(path, { method: 'POST', body: JSON.stringify(body) });
+  return res.json();
+};
+
+async function sendChat(message) {
+  showUtterance('you', message);
+  setState('thinking');
+  const mode = $('#aiMode').value;
+  const route = mode === 'battle' ? '/wrestling_bot' : mode === 'ugcw' ? '/ugcw_rp' : '/chat';
+  try {
+    const data = await apiJson(route, {
+      user_id: state.user,
+      message,
+      ...(mode === 'chat' && $('#aiPersona').value.trim()
+        ? { person_name: $('#aiPersona').value.trim() } : {}),
+    });
+    const reply = data.response || data.error || '…';
+    showUtterance('jax', reply);
+    $('#brainBadge').textContent = (data.engine || 'own-brain').toUpperCase();
+    if (data.research) {
+      displayCard('Research', `<p>${esc(reply)}</p><small>verified: ${data.research.verified} · ` +
+        `confidence ${Math.round((data.research.confidence || 0) * 100)}% · ` +
+        `sources: ${data.research.sources.map((s) => esc(s.domain)).join(', ')}</small>`);
+    }
+    log(`${mode}: ${message.slice(0, 40)}`);
+    if (state.speak) {
+      setState('speaking');
+      await talker.speak(reply);
+    }
+  } catch (err) {
+    showUtterance('jax', err.message);
+  }
+  setState(state.wake ? 'wake' : 'idle');
+}
+
+/* ---- AI option panels ---- */
+$('#aiTrainBtn').onclick = async () => {
+  const text = $('#aiTrain').value.trim();
+  if (!text) return;
+  const data = await apiJson('/train', { text });
+  displayCard('Trained', `<p>Learned ${data.trained_sentences ?? '?'} sentences. Brain now holds ` +
+    `${data.brain?.learned_knowledge ?? '?'} learned entries.</p>`);
+  $('#aiTrain').value = '';
+  refreshStats();
+};
+$('#aiResearchBtn').onclick = async () => {
+  const query = $('#aiResearch').value.trim();
+  if (!query) return;
+  setState('thinking');
+  const data = await apiJson('/research', { query });
+  displayCard('Research', `<p>${esc(data.answer || 'Nothing verified found.')}</p>` +
+    `<small>verified: ${data.verified} · confidence ${Math.round((data.confidence || 0) * 100)}% · ` +
+    `saved to brain: ${data.saved_to_brain} · sources: ${(data.sources || []).map((s) => esc(s.domain)).join(', ')}</small>`);
+  showUtterance('jax', data.answer || 'I could not verify that one.');
+  if (state.speak && data.answer) await talker.speak(data.answer);
+  setState('wake');
+};
+async function referencePixels() {
+  const file = $('#aiReference').files?.[0];
+  if (!file) return null;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = 48; canvas.height = 48;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, 48, 48);
+  return [...canvas.getContext('2d').getImageData(0, 0, 48, 48).data]
+    .filter((_, i) => i % 4 !== 3);
+}
+$('#aiImageBtn').onclick = async () => {
+  const prompt = $('#aiImage').value.trim();
+  if (!prompt) return;
+  setState('thinking');
+  const data = await apiJson('/generate_image', {
+    user_id: state.user, prompt,
+    character: $('#aiCharacter').value.trim() || undefined,
+    nsfw: $('#aiNsfw').checked,
+    reference_pixels: await referencePixels(),
+  });
+  if (data.image) {
+    displayCard('Image', `<img src="${data.image}" alt="" style="max-width:100%" />` +
+      `<small>engine: ${esc(data.engine || '')} · scene: ${esc(data.scene || '')}</small>`);
+  } else {
+    displayCard('Image', `<p>${esc(data.response || data.error || 'Generation failed.')}</p>`);
+  }
+  setState('wake');
+};
+$('#aiSaveCharacterBtn').onclick = async () => {
+  const name = $('#aiCharacter').value.trim();
+  if (!name) return;
+  const data = await apiJson('/character', {
+    user_id: state.user, name,
+    description: $('#aiImage').value.trim(),
+    reference_pixels: await referencePixels(),
+  });
+  displayCard('Character', `<p>Saved ${esc(name)} for consistent generation.</p>`);
+  log(`character saved: ${name}`);
+  return data;
+};
+$('#aiPersonalityBtn').onclick = async () => {
+  const system_prompt = $('#aiPersonality').value.trim();
+  await apiJson('/default_personality', { user_id: state.user, system_prompt });
+  displayCard('Personality', '<p>Default personality saved for your user.</p>');
+};
+async function refreshStats() {
+  try {
+    const res = await api('/brain');
+    const data = await res.json();
+    $('#brainStats').textContent = JSON.stringify(data, null, 1);
+  } catch { $('#brainStats').textContent = 'locked'; }
+}
+$('#aiStatsBtn').onclick = refreshStats;
+$('#clearDisplay').onclick = () => { $('#displayStack').innerHTML = ''; };
+
+/* ---- console, quick actions, reactor ---- */
+$('#consoleForm').onsubmit = (e) => {
+  e.preventDefault();
+  const value = $('#consoleInput').value.trim();
+  if (!value) return;
+  $('#consoleInput').value = '';
+  sendChat(value);
+};
+$('#quickActions').addEventListener('click', (e) => {
+  const cmd = e.target.closest('[data-cmd]')?.dataset.cmd;
+  if (cmd) sendChat(cmd);
+});
+$('#reactorWrap').addEventListener('click', () => {
+  if (talker.playing) { talker.stopRequested = true; talker.generation += 1; }
+  listener.start();
+  setState('listening');
+});
+$('#micBtn').onclick = () => { listener.start(); setState('listening'); };
+
+/* ---- dock + drawer (original controls) ---- */
+$('#themeSwatches').addEventListener('click', (e) => {
+  const theme = e.target.closest('[data-theme]')?.dataset.theme;
+  if (!theme) return;
+  document.documentElement.dataset.theme = theme;
+  reactor.readColors();
+});
+$('#styleSelect').onchange = (e) => { reactor.style = e.target.value; };
+$('#densitySelect').onchange = (e) => { document.documentElement.dataset.density = e.target.value; };
+$('#btnWake').onclick = () => {
+  state.wake = !state.wake;
+  if (state.wake) listener.start(); else listener.shouldRun = false;
+  setState(state.wake ? 'wake' : 'idle');
+};
+$('#btnMute').onclick = () => {
+  state.speak = !state.speak;
+  talker.enabled = state.speak;
+  setState(state.speak ? 'idle' : 'muted');
+};
+$('#btnFull').onclick = () => document.documentElement.requestFullscreen?.();
+$('#btnSettings').onclick = () => { $('#drawer').hidden = false; $('#drawerBackdrop').hidden = false; };
+$('#closeDrawer').onclick = () => { $('#drawer').hidden = true; $('#drawerBackdrop').hidden = true; };
+$('#drawerBackdrop').onclick = () => $('#closeDrawer').click();
+$('#applyUser').onclick = () => {
+  state.user = $('#setUser').value.trim() || 'jj';
+  localStorage.setItem('jax.user', state.user);
+  $('#chipUser span').textContent = state.user;
+};
+$('#setWake').onchange = (e) => { listener.wakeWords = [e.target.value.trim() || 'hey jax', 'jax']; };
+$('#setRate').oninput = (e) => { talker.rate = Number(e.target.value); };
+$('#setPitch').oninput = (e) => { talker.pitch = Number(e.target.value); };
+for (const [id, fn] of [
+  ['setSpeak', (on) => { state.speak = on; talker.enabled = on; }],
+  ['setAutoListen', (on) => { state.autoListen = on; }],
+  ['setReactive', (on) => { reactor.reactive = on; }],
+  ['setParticles', (on) => { reactor.particlesOn = on; }],
+]) {
+  const el = document.getElementById(id);
+  el?.addEventListener('click', () => {
+    const on = el.getAttribute('aria-pressed') !== 'true';
+    el.setAttribute('aria-pressed', String(on));
+    fn(on);
+  });
+}
+const voiceSelect = $('#setVoice');
+function fillVoices() {
+  const voices = (window.speechSynthesis?.getVoices() || []).filter((v) => /^en/i.test(v.lang));
+  voiceSelect.innerHTML = voices.map((v) => `<option>${esc(v.name)}</option>`).join('') || '<option>browser default</option>';
+  if (talker.browserVoice) voiceSelect.value = talker.browserVoice.name;
+}
+fillVoices();
+window.speechSynthesis?.addEventListener?.('voiceschanged', fillVoices);
+voiceSelect.onchange = () => talker.setVoiceName(voiceSelect.value);
+
+/* ---- lock (AGENT_API_KEY) ---- */
+$('#lockForm').onsubmit = async (e) => {
+  e.preventDefault();
+  state.user = $('#lockUser').value.trim() || state.user;
+  state.apiKey = $('#lockCode').value;
+  sessionStorage.setItem('jax.apiKey', state.apiKey);
+  localStorage.setItem('jax.user', state.user);
+  try {
+    await refreshStats();
+    $('#lock').hidden = true;
+    $('#chipUser span').textContent = state.user;
+  } catch {
+    $('#lockError').textContent = 'That code was rejected.';
+  }
+};
+
+/* ---- boot ---- */
+(async () => {
+  const bootLog = $('#bootLog');
+  const lines = ['reactor online', 'voice engine ready', 'own brain linked', 'memory scoped to operator'];
+  for (const line of lines) {
+    bootLog.textContent += `${line}\n`;
+    await new Promise((r) => setTimeout(r, 180));
+  }
+  $('#bootEnter').hidden = false;
+  $('#chipUser span').textContent = state.user;
+  $('#setUser').value = state.user;
+  refreshStats();
+  try {
+    const health = await (await fetch('/health')).json();
+    $('#chipBrain span').textContent = health.brain || 'core';
+    $('#dockStatus').textContent = `${health.model || 'jax-nova-1'} · ${health.storage || ''}`;
+  } catch { $('#dockStatus').textContent = 'offline'; }
+})();
+$('#bootEnter').onclick = () => {
+  document.body.classList.remove('asleep');
+  $('#shell').classList.add('awake');
+  $('#boot').classList.add('done');
+  setTimeout(() => { $('#boot').hidden = true; }, 900);
+  if (state.wake) listener.start();
+  setState('wake');
+};
