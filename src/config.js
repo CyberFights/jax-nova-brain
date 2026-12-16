@@ -77,7 +77,7 @@ function loadConfig(env = process.env) {
     brain: {
       file: env.BRAIN_FILE || './data/brain.json',
       mongoUri: env.MONGODB_URI || env.MONGO_URL || env.MONGO_PUBLIC_URL || '',
-      mongoDb: env.MONGODB_DB || 'jax_nova',
+      mongoDb: env.MONGO_DB_NAME || env.MONGODB_DB || '', // '' = db in URL, else wrestling_bot (Wrestle-ai paths)
       creativity: floatIn(env.BRAIN_CREATIVITY, 0.7, 0, 1),
       maxTokens: int(env.AI_MAX_TOKENS, 250),
       personaMaxTokens: int(env.PERSONA_CHAT_MAX_TOKENS, 800),
@@ -88,7 +88,7 @@ function loadConfig(env = process.env) {
       charLimit: int(env.MODEL_MEMORY_CHAR_LIMIT, 6000),
       file: env.MEMORY_FILE || './data/memory.json',
       mongoUri: env.MONGODB_URI || env.MONGO_URL || env.MONGO_PUBLIC_URL || '',
-      mongoDb: env.MONGODB_DB || 'jax_nova',
+      mongoDb: env.MONGO_DB_NAME || env.MONGODB_DB || '', // '' = db in URL, else wrestling_bot (Wrestle-ai paths)
     },
 
     humanizeDefault: bool(env.RESPONSE_HUMANIZER_ENABLED, true),

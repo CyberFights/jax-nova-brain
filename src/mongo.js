@@ -14,6 +14,13 @@
 
 const clients = new Map();
 
+function dbNameFromUrl(url) {
+  try {
+    const name = new URL(url).pathname.replace(/^\//, '');
+    return name ? decodeURIComponent(name) : '';
+  } catch { return ''; }
+}
+
 async function connectMongo(uri, dbName) {
   const cacheKey = `${uri}|${dbName || ''}`;
   if (!clients.has(cacheKey)) {
@@ -28,10 +35,12 @@ async function connectMongo(uri, dbName) {
       }
       const client = new MongoClient(uri, { serverSelectionTimeoutMS: 10000 });
       await client.connect();
-      return client.db(dbName || 'jax_nova');
+      // Wrestle-ai rule: MONGO_DB_NAME wins, then the database in the
+      // URL path, otherwise wrestling_bot.
+      return client.db(dbName || dbNameFromUrl(uri) || 'wrestling_bot');
     })());
   }
   return clients.get(cacheKey);
 }
 
-module.exports = { connectMongo };
+module.exports = { connectMongo, dbNameFromUrl };

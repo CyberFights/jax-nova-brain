@@ -8,10 +8,10 @@ const path = require('path');
  * are kept apart per user, plus character facts, ring positioning, saved
  * personas (personality profiles) and learned chat personality.
  *
- * Default: one JSON file with atomic writes. With MONGODB_URI set
- * (e.g. a Railway MongoDB database), users are stored in MongoDB
- * instead — one document per user in `agent_state` — so memory
- * survives redeploys with no volume needed.
+ * Default: one JSON file with atomic writes. With MONGODB_URI /
+ * MONGO_URL set, memory lives in MongoDB at the same paths Wrestle-ai
+ * uses (db wrestling_bot, per-user memory_r_<id>_chats/_facts folders)
+ * so both AIs read and write the same memory.
  */
 
 const SCOPES = { CHAT: 'chat', BATTLE: 'battle', UGCW: 'ugcw' };
@@ -287,28 +287,150 @@ function fileBackend(file) {
   };
 }
 
+/**
+ * Mongo backend with Wrestle-ai memory paths, so both AIs share the
+ * same database layout (default db wrestling_bot):
+ *   memory_r_<user>_chats / _facts            casual chat
+ *   memory_r_<user>_chats_battle / _facts_battle
+ *   memory_r_<user>_chats_ugcw / _facts_ugcw
+ *   memory_r_<user>_chats_p_<hash> / _facts_p_<hash>  personas
+ *   memory_r_<user>_profiles                  one doc per profile
+ * Chats docs: { _id, user_id, chats: [{role, message, timestamp}] }
+ * Facts docs: { _id, user_id, character_facts, matches, key_facts }
+ * Jax-only extras (characters, default personality, mood) ride in the
+ * chat facts doc under jax_state; learned chat personality uses
+ * Wrestle-ai's chat_personality field. Old agent_state docs migrate
+ * on first read.
+ */
+const {
+  chatFolderNameForUser, factsFolderNameForUser, profilesFolderNameForUser,
+} = require('./memory-folders');
+
 function mongoBackend(uri, dbName, connectMongo) {
-  let collection = null;
+  let db = null;
+  const knownScopes = (user) => Object.keys(user.scopes || {});
   return {
     name: 'mongodb',
     async init() {
-      const db = await connectMongo(uri, dbName);
-      collection = db.collection('agent_state');
+      db = await connectMongo(uri, dbName);
     },
     async getUser(userId) {
-      const doc = await collection.findOne({ _id: userId });
-      return doc ? doc.data : null;
+      const id = String(userId);
+      const user = emptyUser();
+      let found = false;
+      for (const scope of ['chat', 'battle', 'ugcw']) {
+        const [chatDoc, factsDoc] = await Promise.all([
+          db.collection(chatFolderNameForUser(id, scope)).findOne({ _id: id }),
+          db.collection(factsFolderNameForUser(id, scope)).findOne({ _id: id }),
+        ]);
+        if (!chatDoc && !factsDoc) continue;
+        found = true;
+        user.scopes[scope] = {
+          messages: (chatDoc?.chats || []).map((c) => ({
+            role: c.role, content: c.message,
+            at: c.timestamp ? new Date(c.timestamp).toISOString() : null,
+          })),
+          facts: factsDoc?.character_facts || '',
+          positioning: factsDoc?.ring_positioning || null,
+        };
+        if (scope === 'chat' && factsDoc) {
+          user.chatPersonality = factsDoc.chat_personality || {};
+          if (factsDoc.jax_state) {
+            user.characters = factsDoc.jax_state.characters || {};
+            user.defaultPersonality = factsDoc.jax_state.defaultPersonality || '';
+            user.mood = factsDoc.jax_state.mood || null;
+            for (const [scopeName, scopeData] of Object.entries(factsDoc.jax_state.personaScopes || {})) {
+              user.scopes[scopeName] = scopeData;
+            }
+          }
+        }
+      }
+      let profileDocs = [];
+      try {
+        profileDocs = await db.collection(profilesFolderNameForUser(id)).find({}).toArray();
+      } catch { profileDocs = []; }
+      for (const doc of profileDocs) {
+        if (doc && doc.person_key) { user.profiles[doc.person_key] = doc; found = true; }
+      }
+      if (found) return user;
+      // Migrate the old agent_state layout on first read.
+      const legacy = await db.collection('agent_state').findOne({ _id: id }).catch(() => null);
+      if (legacy?.data) {
+        await this.saveUser(id, legacy.data);
+        return legacy.data;
+      }
+      return null;
     },
     async saveUser(userId, user) {
-      await collection.updateOne(
-        { _id: userId },
-        { $set: { data: user, updated_at: new Date() } },
-        { upsert: true },
-      );
+      const id = String(userId);
+      const now = new Date();
+      const personaScopes = {};
+      for (const scope of knownScopes(user)) {
+        const data = user.scopes[scope];
+        if (scope.startsWith('persona:')) { personaScopes[scope] = data; continue; }
+        await db.collection(chatFolderNameForUser(id, scope)).updateOne(
+          { _id: id },
+          { $setOnInsert: { user_id: id, created_at: now },
+            $set: { updated_at: now, chats: (data.messages || []).map((m) => ({
+              role: m.role, message: m.content,
+              timestamp: m.at ? new Date(m.at) : now,
+            })) } },
+          { upsert: true },
+        );
+        const factsSet = {
+          updated_at: now,
+          character_facts: data.facts || '',
+          ring_positioning: data.positioning || null,
+        };
+        if (scope === 'chat') {
+          factsSet.chat_personality = user.chatPersonality || {};
+          factsSet.jax_state = {
+            characters: user.characters || {},
+            defaultPersonality: user.defaultPersonality || '',
+            mood: user.mood || null,
+            personaScopes,
+          };
+        }
+        await db.collection(factsFolderNameForUser(id, scope)).updateOne(
+          { _id: id },
+          { $setOnInsert: { user_id: id, created_at: now, matches: [], key_facts: [] },
+            $set: factsSet },
+          { upsert: true },
+        );
+      }
+      // Ensure chat folders exist even for a brand-new user record.
+      if (!knownScopes(user).length) {
+        await db.collection(chatFolderNameForUser(id, 'chat')).updateOne(
+          { _id: id },
+          { $setOnInsert: { user_id: id, created_at: now, chats: [] }, $set: { updated_at: now } },
+          { upsert: true },
+        );
+      }
+      const profiles = db.collection(profilesFolderNameForUser(id));
+      for (const profile of Object.values(user.profiles || {})) {
+        await profiles.updateOne(
+          { _id: profile.person_key },
+          { $set: { ...profile, user_id: id, updated_at: now } },
+          { upsert: true },
+        );
+      }
     },
     async deleteUser(userId) {
-      const result = await collection.deleteOne({ _id: userId });
-      return result.deletedCount > 0;
+      const id = String(userId);
+      let deleted = false;
+      for (const scope of ['chat', 'battle', 'ugcw']) {
+        for (const name of [chatFolderNameForUser(id, scope), factsFolderNameForUser(id, scope)]) {
+          const result = await db.collection(name).deleteOne({ _id: id });
+          if (result.deletedCount) deleted = true;
+        }
+      }
+      const profiles = db.collection(profilesFolderNameForUser(id));
+      let docs = [];
+      try { docs = await profiles.find({}).toArray(); } catch { docs = []; }
+      for (const doc of docs) await profiles.deleteOne({ _id: doc._id });
+      if (docs.length) deleted = true;
+      const legacy = await db.collection('agent_state').deleteOne({ _id: id }).catch(() => null);
+      return deleted || Boolean(legacy?.deletedCount);
     },
   };
 }

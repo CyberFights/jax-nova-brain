@@ -820,3 +820,49 @@ test('generic datasets cannot fill the knowledge cap; per-source forget works', 
   assert.equal(forgot.removed, 3000);
   assert.equal(brain.stats().learned_knowledge, 2000);
 });
+
+test('mongo memory uses Wrestle-ai paths and reads its documents', async () => {
+  const { createStore } = require('../src/store');
+  const collections = new Map();
+  const coll = (name) => {
+    if (!collections.has(name)) collections.set(name, new Map());
+    const docs = collections.get(name);
+    return {
+      async findOne(q) { return docs.get(q._id) || null; },
+      async updateOne(q, update, opts) {
+        const existing = docs.get(q._id) || (opts?.upsert ? { _id: q._id, ...(update.$setOnInsert || {}) } : null);
+        if (!existing) return;
+        docs.set(q._id, { ...existing, ...(update.$set || {}) });
+      },
+      async deleteOne(q) { return { deletedCount: docs.delete(q._id) ? 1 : 0 }; },
+      find() { return { toArray: async () => [...docs.values()] }; },
+    };
+  };
+  // Seed exactly what Wrestle-ai writes.
+  coll('memory_r_jj_chats').updateOne({ _id: 'jj' }, { $set: {
+    _id: 'jj', user_id: 'jj',
+    chats: [{ role: 'user', message: 'remember the cage match', timestamp: new Date() }],
+  } }, { upsert: true });
+  coll('memory_r_jj_facts').updateOne({ _id: 'jj' }, { $set: {
+    _id: 'jj', user_id: 'jj', character_facts: 'name: Jeremy', matches: [], key_facts: [],
+  } }, { upsert: true });
+  const store = createStore(
+    { mongoUri: 'mongodb://fake', mongoDb: '', file: './data/memory.json' },
+    { connectMongo: async () => ({ collection: coll }) },
+  );
+  await store.init();
+  const history = await store.getLastMessages('jj', 10, 'chat');
+  assert.equal(history[0].content, 'remember the cage match');
+  assert.equal(await store.getFacts('jj', 'chat'), 'name: Jeremy');
+  await store.storeMessage('jj', 'suplex through the table', 'user', 'battle');
+  assert.ok(collections.has('memory_r_jj_chats_battle'));
+  assert.equal(
+    collections.get('memory_r_jj_chats_battle').get('jj').chats[0].message,
+    'suplex through the table',
+  );
+  await store.saveProfile('jj', 'Marcus Steel', { profile: 'champion', memories: [] });
+  assert.ok(collections.get('memory_r_jj_profiles').has('marcus steel'));
+  const { dbNameFromUrl } = require('../src/mongo');
+  assert.equal(dbNameFromUrl('mongodb://host:27017/wrestling_bot'), 'wrestling_bot');
+  assert.equal(dbNameFromUrl('mongodb://host:27017'), '');
+});

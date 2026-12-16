@@ -175,7 +175,7 @@ with no volume needed:
    `"storage": "mongodb"`.
 
 What goes where: per-user memory, personas and profiles in the
-`agent_state` collection (one document per user), and the brain's
+`memory_r_<user>_chats/_facts (Wrestle-ai paths)` collection (one document per user), and the brain's
 learned knowledge in `brain_state`. Database name defaults to
 `jax_nova`; override with `MONGODB_DB`.
 
