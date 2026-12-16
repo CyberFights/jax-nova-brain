@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personality Profile — Jax Nova</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#020812; color:#dff3ff;
+    background-image: radial-gradient(900px 500px at 50% -10%, rgba(0,170,255,.25), transparent); min-height:100vh; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { letter-spacing:.3em; font-size:20px; text-align:center; color:#7fdcff; text-shadow:0 0 18px rgba(0,200,255,.8); }
+  label { display:block; font-size:13px; color:#8fb8cc; margin:14px 0 5px; }
+  input, textarea { width:100%; background:rgba(0,40,70,.55); color:#dff3ff;
+    border:1px solid rgba(0,200,255,.45); border-radius:8px; padding:10px 12px; font-size:14px; }
+  textarea { min-height:180px; }
+  button { margin-top:16px; background:rgba(0,140,220,.25); color:#dff3ff;
+    border:1px solid rgba(0,200,255,.7); border-radius:8px; padding:10px 20px; font-size:14px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  pre { background:rgba(0,20,40,.6); border:1px solid rgba(0,200,255,.35); border-radius:12px;
+    padding:14px; white-space:pre-wrap; font-size:13px; line-height:1.5; }
+  a { color:#7fdcff; }
+  .note { color:#8fb8cc; font-size:13px; line-height:1.5; }
+</style>
+</head>
+<body>
+<main>
+  <h1>PERSONALITY PROFILE</h1>
+  <p class="note">Paste or upload a document about a person (with their consent). The AI builds a
+  saved persona you can then chat with from the <a href="/">main page</a> by entering their name
+  in the persona box. Accepts .txt, .md, .json, .csv, .html, .docx, .pdf.</p>
+  <form id="form">
+    <label>Your user_id</label>
+    <input id="user" value="jj">
+    <label>Person's name</label>
+    <input id="person" placeholder="e.g. Marcus">
+    <label>Document text</label>
+    <textarea id="doc" placeholder="Paste everything you know about them…"></textarea>
+    <label>…or upload a file</label>
+    <input id="file" type="file" accept=".txt,.md,.json,.csv,.html,.docx,.pdf">
+    <label><input type="checkbox" id="replace" style="width:auto"> Replace existing profile</label>
+    <button id="go">Build profile</button>
+  </form>
+  <pre id="out" hidden></pre>
+</main>
+<script>
+
+let apiKey = sessionStorage.getItem('jax_api_key') || '';
+async function apiFetch(url, options = {}, retry = true) {
+  const headers = new Headers(options.headers || {});
+  if (apiKey) headers.set('authorization', 'Bearer ' + apiKey);
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401 && retry) {
+    const entered = prompt('This Jax Nova is locked. Enter your AGENT_API_KEY:');
+    if (entered && entered.trim()) {
+      apiKey = entered.trim();
+      sessionStorage.setItem('jax_api_key', apiKey);
+      return apiFetch(url, options, false);
+    }
+  }
+  return res;
+}
+document.getElementById('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('go');
+  const out = document.getElementById('out');
+  btn.disabled = true; out.hidden = false; out.textContent = 'Building…';
+  try {
+    const file = document.getElementById('file').files[0];
+    let res;
+    if (file) {
+      const form = new FormData();
+      form.append('user_id', document.getElementById('user').value.trim());
+      form.append('person_name', document.getElementById('person').value.trim());
+      form.append('replace', document.getElementById('replace').checked);
+      form.append('file', file);
+      res = await apiFetch('/personality_profile', { method: 'POST', body: form });
+    } else {
+      res = await apiFetch('/personality_profile', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          user_id: document.getElementById('user').value.trim(),
+          person_name: document.getElementById('person').value.trim(),
+          document: document.getElementById('doc').value,
+          replace: document.getElementById('replace').checked,
+        }),
+      });
+    }
+    const data = await res.json();
+    out.textContent = res.ok
+      ? `Saved persona "${data.person_name}" with ${data.memories.length} memories.\n\n` +
+        JSON.stringify(data.profile, null, 2)
+      : 'Error: ' + (data.details || data.error || res.status);
+  } catch (err) {
+    out.textContent = 'Error: ' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

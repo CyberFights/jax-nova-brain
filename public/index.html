@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jax Nova</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#020812; color:#dff3ff;
+    background-image: radial-gradient(900px 500px at 50% -10%, rgba(0,170,255,.25), transparent),
+      linear-gradient(rgba(0,170,255,.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,170,255,.05) 1px, transparent 1px);
+    background-size: auto, 42px 42px, 42px 42px; min-height:100vh; }
+  main { max-width: 820px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { letter-spacing:.35em; font-size:22px; text-align:center; color:#7fdcff;
+    text-shadow:0 0 18px rgba(0,200,255,.8); margin:18px 0 4px; }
+  .sub { text-align:center; color:#8fb8cc; font-size:13px; margin-bottom:18px; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  select, input { background:rgba(0,40,70,.55); color:#dff3ff; border:1px solid rgba(0,200,255,.45);
+    border-radius:8px; padding:9px 11px; font-size:14px; }
+  select:focus, input:focus { outline:2px solid rgba(0,200,255,.6); }
+  #log { border:1px solid rgba(0,200,255,.35); border-radius:14px; padding:16px; min-height:46vh;
+    background:rgba(0,20,40,.45); box-shadow:0 0 32px rgba(0,160,255,.15) inset; overflow-y:auto; }
+  .msg { margin:0 0 14px; line-height:1.5; white-space:pre-wrap; }
+  .msg b { color:#7fdcff; letter-spacing:.08em; font-size:12px; display:block; margin-bottom:2px; }
+  .msg.user b { color:#ffd27f; }
+  .msg.meta { color:#8fb8cc; font-size:13px; }
+  form { display:flex; gap:8px; margin-top:12px; }
+  form input { flex:1; }
+  button { background:rgba(0,140,220,.25); color:#dff3ff; border:1px solid rgba(0,200,255,.7);
+    border-radius:8px; padding:9px 18px; font-size:14px; cursor:pointer; }
+  button:hover { background:rgba(0,170,255,.4); }
+  button:disabled { opacity:.5; cursor:wait; }
+  a { color:#7fdcff; }
+  .links { text-align:center; margin-top:16px; font-size:13px; color:#8fb8cc; }
+</style>
+</head>
+<body>
+<main>
+  <h1>JAX NOVA</h1>
+  <div class="sub">Jax Nova — its own brain, no outside AI. Chat, battle, UGCW, and train it below.</div>
+  <div class="sub" id="brainstats"></div>
+  <div class="bar">
+    <select id="mode">
+      <option value="/wrestling_chat">Chat</option>
+      <option value="/wrestling_bot">Battle</option>
+      <option value="/ugcw_rp">UGCW RP</option>
+    </select>
+    <input id="user" placeholder="user_id" value="jj" size="14">
+    <input id="persona" placeholder="persona (optional)" size="18">
+    <label style="align-self:center;font-size:13px"><input type="checkbox" id="battle" checked> in battle</label>
+  </div>
+  <div id="log"><p class="msg meta">Say something. In Battle / UGCW mode, describe your move — try “I slam you into the mat”.</p></div>
+  <form id="form">
+    <input id="text" placeholder="Message…" autocomplete="off" autofocus>
+    <button id="send">Send</button>
+  </form>
+  <form id="trainform" style="margin-top:22px">
+    <input id="traintext" placeholder="Teach the brain something… (paste text, it learns it)">
+    <button id="trainbtn">Train</button>
+  </form>
+  <form id="personalityform" style="margin-top:22px">
+    <input id="defaultpersonality" placeholder="Default personality system prompt… e.g. You are Shadow, a cocky heel champion. Keep answers brief. Always say \"Bow down.\"">
+    <button id="savepersonality">Save personality</button>
+  </form>
+  <form id="imgform" style="margin-top:22px">
+    <input id="imgprompt" placeholder="Generate an image… e.g. bearded king wrestler flexing in a cave">
+    <button id="imgbtn">Generate</button>
+  </form>
+  <div class="row" style="margin-top:8px;flex-wrap:wrap">
+    <label style="font-size:13px">Reference image <input type="file" id="refimg" accept="image/*"></label>
+    <input id="charname" placeholder="character name (optional)" size="18">
+    <button id="savechar" type="button">Save character</button>
+    <label style="font-size:13px"><input type="checkbox" id="nsfw"> NSFW (18+)</label>
+  </div>
+  <img id="genimg" alt="" style="max-width:100%;border-radius:12px;margin-top:12px;display:none">
+  <div class="links"><a href="/personality">Build a personality profile</a> · <a href="#" id="brainlink">brain stats</a> · <a href="/health">health</a></div>
+</main>
+<script>
+const log = document.getElementById('log');
+let stats = { health:100, stamina:100, head:0, ribs:0, arms:0, legs:0 };
+let self = { health:100, stamina:100, trapped:false };
+let opponent = { health:100, stamina:100, trapped:false };
+let target = null, repeated = 0;
+
+function add(who, text, cls) {
+  const p = document.createElement('p');
+  p.className = 'msg ' + (cls || '');
+  if (who) { const b = document.createElement('b'); b.textContent = who; p.appendChild(b); }
+  p.appendChild(document.createTextNode(text));
+  log.appendChild(p); log.scrollTop = log.scrollHeight;
+}
+
+const addMsg = (text, cls) => add('', text, cls);
+
+let apiKey = sessionStorage.getItem('jax_api_key') || '';
+async function apiFetch(url, options = {}, retry = true) {
+  const headers = new Headers(options.headers || {});
+  if (apiKey) headers.set('authorization', 'Bearer ' + apiKey);
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401 && retry) {
+    const entered = prompt('This Jax Nova is locked. Enter your AGENT_API_KEY:');
+    if (entered && entered.trim()) {
+      apiKey = entered.trim();
+      sessionStorage.setItem('jax_api_key', apiKey);
+      return apiFetch(url, options, false);
+    }
+  }
+  return res;
+}
+
+async function showBrain(promptIfLocked = false) {
+  try {
+    const res = await apiFetch('/brain', {}, promptIfLocked);
+    if (!res.ok) {
+      document.getElementById('brainstats').textContent = 'Locked — send a message and enter your AGENT_API_KEY to unlock.';
+      return;
+    }
+    const b = await res.json();
+    document.getElementById('brainstats').textContent =
+      `Brain: ${b.model} · ${b.built_in_knowledge} built-in + ${b.learned_knowledge} learned knowledge · ${b.conversations} conversations · external AI: none`;
+  } catch {}
+}
+showBrain();
+document.getElementById('brainlink').addEventListener('click', (e) => { e.preventDefault(); showBrain(true); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+
+let refPixels = null;
+document.getElementById('refimg').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) { refPixels = null; return; }
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = 48; c.height = 48;
+    const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 48, 48);
+    const data = ctx.getImageData(0, 0, 48, 48).data;
+    refPixels = [];
+    for (let i = 0; i < data.length; i += 4) refPixels.push(data[i], data[i+1], data[i+2]);
+    addMsg('Reference image loaded — its colours and mood will style the next generation.', 'meta');
+  };
+  img.src = URL.createObjectURL(file);
+});
+document.getElementById('savechar').addEventListener('click', async () => {
+  const name = document.getElementById('charname').value.trim();
+  if (!name) return addMsg('Name the character first.', 'meta');
+  const res = await apiFetch('/character', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user_id: document.getElementById('user').value || 'jj', name,
+      description: document.getElementById('imgprompt').value, reference_pixels: refPixels }) });
+  const data = await res.json().catch(() => ({}));
+  addMsg(res.ok ? `Character saved: ${name}. Generate with that name in the character box to reuse him.`
+    : 'Save failed: ' + (data.error || res.status), 'meta');
+});
+document.getElementById('imgform').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const prompt = document.getElementById('imgprompt').value.trim();
+  if (!prompt) return;
+  addMsg('Generating…', 'meta');
+  const res = await apiFetch('/generate_image', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt, user_id: document.getElementById('user').value || 'jj',
+      character: document.getElementById('charname').value.trim() || undefined,
+      nsfw: document.getElementById('nsfw').checked, reference_pixels: refPixels }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return addMsg('Generation failed: ' + (data.error || res.status), 'meta');
+  const img = document.getElementById('genimg');
+  img.src = data.image; img.style.display = 'block';
+  addMsg(`Done — scene: ${data.scene}, seed ${data.seed}, engine: ${data.engine} (own renderer, no outside model).`, 'meta');
+});
+document.getElementById('personalityform').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await apiFetch('/default_personality', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user_id: document.getElementById('user').value || 'jj',
+      system_prompt: document.getElementById('defaultpersonality').value }) });
+  addMsg(res.ok ? 'Default personality saved — every chat now uses it unless overridden.'
+    : 'Save failed: ' + res.status, 'meta');
+});
+document.getElementById('trainform').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const el = document.getElementById('traintext');
+  const text = el.value.trim();
+  if (!text) return;
+  el.value = '';
+  const res = await apiFetch('/train', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  const data = await res.json();
+  add('BRAIN', res.ok
+    ? `Learned ${data.trained.sentences} sentence(s). I now know ${data.learned_knowledge} taught entries — ask me about it.`
+    : 'Training failed: ' + (data.error || res.status), 'meta');
+  showBrain();
+});
+
+document.getElementById('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const textEl = document.getElementById('text');
+  const message = textEl.value.trim();
+  if (!message) return;
+  textEl.value = '';
+  add('YOU', message, 'user');
+  const btn = document.getElementById('send');
+  btn.disabled = true;
+  const mode = document.getElementById('mode').value;
+  const body = {
+    user_id: document.getElementById('user').value.trim() || 'jj',
+    message,
+    in_battle: document.getElementById('battle').checked,
+    stats, self, opponent,
+    previous_target: target, repeated_count: repeated,
+  };
+  const persona = document.getElementById('persona').value.trim();
+  if (persona && mode === '/wrestling_chat') body.person_name = persona;
+  try {
+    const res = await apiFetch(mode, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.details || data.error || ('HTTP ' + res.status));
+    add('JAX NOVA', data.response);
+    if (data.updated_stats) {
+      stats = data.updated_stats;
+      target = data.meta.target; repeated = data.meta.repeated_count;
+      add('STATS', `Health ${Math.round(stats.health)}% · Stamina ${Math.round(stats.stamina)}% · Head ${Math.round(stats.head)} · Ribs ${Math.round(stats.ribs)} · Arms ${Math.round(stats.arms)} · Legs ${Math.round(stats.legs)}`, 'meta');
+    }
+    if (data.meta && data.meta.self) {
+      self = data.meta.self; opponent = data.meta.opponent;
+      add('STATS', `You ${Math.round(self.health)}% HP · Jax ${Math.round(opponent.health)}% HP`, 'meta');
+    }
+  } catch (err) {
+    add('ERROR', err.message, 'meta');
+  } finally {
+    btn.disabled = false;
+    showBrain();
+    textEl.focus();
+  }
+});
+</script>
+</body>
+</html>
