@@ -310,20 +310,46 @@ function createBrain(options = {}) {
   }
 
   /* ---- training ---- */
+  const KNOWLEDGE_CAP = 5000;
   function train(text, source = 'document') {
-    const clean = String(text || '').trim();
-    if (!clean) return { sentences: 0, chars: 0 };
-    const sentences = sentencesOf(clean);
-    for (const sentence of sentences) {
-      if (state.learnedKnowledge.length < 5000 &&
-          !state.learnedKnowledge.some((k) => k.text === sentence)) {
-        state.learnedKnowledge.push({ text: sentence, source });
+    return trainMany([text], source);
+  }
+
+  /**
+   * Train on many texts as one batch: dedupe with a single Set and
+   * persist ONCE at the end. Per-row train() calls queued one full
+   * brain snapshot save per row (500 Mongo writes for one HUD click),
+   * and the response returned long before the queue drained.
+   */
+  function trainMany(texts, source = 'document') {
+    const known = new Set(state.learnedKnowledge.map((k) => k.text));
+    let sentences = 0;
+    let chars = 0;
+    let added = 0;
+    for (const text of texts || []) {
+      const clean = String(text || '').trim();
+      if (!clean) continue;
+      for (const sentence of sentencesOf(clean)) {
+        sentences += 1;
+        if (state.learnedKnowledge.length < KNOWLEDGE_CAP && !known.has(sentence)) {
+          known.add(sentence);
+          state.learnedKnowledge.push({ text: sentence, source });
+          added += 1;
+        }
       }
+      trainMarkov(clean);
+      chars += clean.length;
     }
-    trainMarkov(clean);
-    state.trainedChars += clean.length;
-    persist();
-    return { sentences: sentences.length, chars: clean.length };
+    state.trainedChars += chars;
+    if (chars) persist();
+    return {
+      sentences,
+      chars,
+      added,
+      learned_knowledge: state.learnedKnowledge.length,
+      knowledge_cap: KNOWLEDGE_CAP,
+      knowledge_cap_reached: state.learnedKnowledge.length >= KNOWLEDGE_CAP,
+    };
   }
 
   function stats() {
@@ -809,6 +835,7 @@ function createBrain(options = {}) {
     completion,
     stream,
     train,
+    trainMany,
     setExternalKnowledge(entries) { state.externalKnowledge = Array.isArray(entries) ? entries : []; },
     // Top knowledge entries for a message (built-in + learned + database),
     // used to ground the optional Qwen engine in Jax Nova's own knowledge.

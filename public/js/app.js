@@ -222,11 +222,20 @@ $('#aiStatsBtn').onclick = refreshStats;
 $('#aiTrainDatasetBtn').onclick = async () => {
   const name = $('#aiDatasetName').value;
   const image = name.startsWith('synthetic');
+  // Remember where each dataset left off so the next click pulls NEW
+  // rows instead of re-training the same first slice.
+  const offsetKey = `jax-dataset-offset:${name}`;
+  const offset = Number(localStorage.getItem(offsetKey)) || 0;
   try {
     const data = await apiJson(image ? '/dataset/fetch_rows' : '/train/dataset',
-      { name, rows: image ? 100 : 500 });
+      { name, rows: image ? 100 : 500, offset });
+    if (typeof data.next_offset === 'number') {
+      localStorage.setItem(offsetKey, String(data.next_offset));
+    }
     displayCard('Training', `<p>${esc(name)}: ${data.trained ?? data.added ?? 0} ` +
-      `${image ? 'images indexed' : 'rows trained into his brain'}.</p>`);
+      `${image ? 'images indexed' : 'rows trained into his brain'} ` +
+      `(rows ${offset}–${data.next_offset ?? offset}).` +
+      `${data.knowledge_cap_reached ? ' Learned-knowledge cap reached — new rows now only shape his voice.' : ''}</p>`);
     refreshStats();
   } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
 };

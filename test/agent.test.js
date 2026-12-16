@@ -769,3 +769,33 @@ test('dataset registry: text training, image rows, MCF training', async (t) => {
   const noDb = await post(base, '/train/from_database', {});
   assert.equal(noDb.status, 400);
 });
+
+test('dataset training batches saves and advances offset', async () => {
+  const { trainTextDataset } = require('../src/datasets-registry');
+  const { createBrain } = require('../src/brain');
+  const brain = createBrain({ file: null });
+  await brain.init();
+  const seenOffsets = [];
+  const fakeFetch = async (url) => {
+    const params = new URL(url).searchParams;
+    seenOffsets.push(Number(params.get('offset')));
+    const rows = Array.from({ length: Number(params.get('length')) }, (_, i) => ({
+      row: { lang: 'en', text: `Training fact number ${Number(params.get('offset')) + i} about steady wrestling practice.` },
+    }));
+    return { ok: true, status: 200, json: async () => ({ rows }) };
+  };
+  const first = await trainTextDataset(brain, 'oasst2', { rows: 250, fetchImpl: fakeFetch });
+  assert.deepEqual(seenOffsets, [0, 100, 200]);
+  assert.equal(first.trained, 250);
+  assert.equal(first.next_offset, 250);
+  assert.equal(first.added, 250);
+  const second = await trainTextDataset(brain, 'oasst2', {
+    rows: 100, offset: first.next_offset, fetchImpl: fakeFetch,
+  });
+  assert.equal(seenOffsets[3], 250);
+  assert.equal(second.added, 100);
+  assert.equal(brain.stats().learned_knowledge, 350);
+  // Re-training the same slice adds no duplicate knowledge.
+  const repeat = brain.trainMany(['Training fact number 0 about steady wrestling practice.'], 'dataset:oasst2');
+  assert.equal(repeat.added, 0);
+});

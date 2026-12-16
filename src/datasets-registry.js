@@ -58,30 +58,45 @@ async function fetchRows(fetchImpl, dataset, { offset = 0, length = 100 } = {}) 
   return (json.rows || []).map((r) => r.row);
 }
 
-/** Train the brain from a text dataset, capped. Returns counts. */
-async function trainTextDataset(brain, name, { rows = 500, fetchImpl = fetch } = {}) {
+/**
+ * Train the brain from a text dataset, capped. Returns counts.
+ * `offset` starts deeper in the dataset so repeat runs fetch NEW rows
+ * instead of re-training the same first slice; `next_offset` in the
+ * result is where the next run should start.
+ */
+async function trainTextDataset(brain, name, { rows = 500, offset = 0, fetchImpl = fetch } = {}) {
   const dataset = TEXT_DATASETS[name];
   if (!dataset) throw new Error(`Unknown text dataset: ${name}`);
-  let trained = 0;
+  const start = Math.max(0, Math.floor(offset) || 0);
+  const texts = [];
   let fetched = 0;
-  for (let offset = 0; offset < rows; offset += 100) {
+  for (let done = 0; done < rows; done += 100) {
     const batch = await fetchRows(fetchImpl, dataset, {
-      offset, length: Math.min(100, rows - offset),
+      offset: start + done, length: Math.min(100, rows - done),
     });
     if (!batch.length) break;
     fetched += batch.length;
     for (const row of batch) {
       const text = dataset.text(row).trim();
-      if (text.length < 20) continue;
-      brain.train(text.slice(0, 4000), `dataset:${name}`);
-      trained += 1;
+      if (text.length >= 20) texts.push(text.slice(0, 4000));
     }
+    if (batch.length < Math.min(100, rows - done)) break;
   }
-  return { dataset: name, repo: dataset.repo, license: dataset.license, fetched, trained };
+  // One batch = one brain save, not one save per row.
+  const result = brain.trainMany
+    ? brain.trainMany(texts, `dataset:${name}`)
+    : texts.reduce((acc, text) => { brain.train(text, `dataset:${name}`); return acc; }, {});
+  return {
+    dataset: name, repo: dataset.repo, license: dataset.license,
+    fetched, trained: texts.length, offset: start,
+    next_offset: start + fetched,
+    added: result.added ?? null,
+    knowledge_cap_reached: result.knowledge_cap_reached ?? false,
+  };
 }
 
 /** Index image rows (download image + caption) into the dataset library. */
-async function fetchImageDataset(library, name, { rows = 100, fetchImpl = fetch } = {}) {
+async function fetchImageDataset(library, name, { rows = 100, offset = 0, fetchImpl = fetch } = {}) {
   const dataset = IMAGE_DATASETS[name];
   if (!dataset) throw new Error(`Unknown image dataset: ${name}`);
   if (dataset.tarShards) throw new Error(`${name} uses tar shards: POST /dataset/fetch`);
@@ -89,12 +104,16 @@ async function fetchImageDataset(library, name, { rows = 100, fetchImpl = fetch 
   const path = require('node:path');
   const dir = path.join(library.dir, name);
   fs.mkdirSync(dir, { recursive: true });
+  const start = Math.max(0, Math.floor(offset) || 0);
   let added = 0;
-  for (let offset = 0; offset < rows; offset += 100) {
+  let fetched = 0;
+  for (let done = 0; done < rows; done += 100) {
+    const offset = start + done;
     const batch = await fetchRows(fetchImpl, dataset, {
-      offset, length: Math.min(100, rows - offset),
+      offset, length: Math.min(100, rows - done),
     });
     if (!batch.length) break;
+    fetched += batch.length;
     for (const [i, row] of batch.entries()) {
       const src = row.image?.src || row.image?.url || row.url;
       if (!src) continue;
@@ -124,7 +143,11 @@ async function fetchImageDataset(library, name, { rows = 100, fetchImpl = fetch 
     }
   }
   library.saveIndex();
-  return { dataset: name, repo: dataset.repo, license: dataset.license, added, total: library.index.length };
+  return {
+    dataset: name, repo: dataset.repo, license: dataset.license,
+    added, total: library.index.length,
+    offset: start, next_offset: start + fetched,
+  };
 }
 
 module.exports = { TEXT_DATASETS, IMAGE_DATASETS, fetchRows, trainTextDataset, fetchImageDataset };

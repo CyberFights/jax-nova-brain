@@ -758,6 +758,7 @@ function createApp(options = {}) {
       if (method === 'POST' && route === '/train/dataset') {
         const result = await trainTextDataset(brain, asString(body.name), {
           rows: Math.min(parseNumber(body.rows, 500), 10000),
+          offset: Math.max(0, parseNumber(body.offset, 0)),
         });
         return sendJson(res, 200, { ...result, brain: brain.stats() });
       }
@@ -766,16 +767,22 @@ function createApp(options = {}) {
         if (!entries.length) {
           return sendJson(res, 400, { error: 'No database knowledge pulled yet. Set KNOWLEDGE_MONGODB_URI/DB and refresh /sources first.' });
         }
-        let trained = 0;
-        for (const entry of entries) {
-          const text = asString(entry.text || entry);
-          if (text.length >= 20) { brain.train(text.slice(0, 4000), 'dataset:mcf'); trained += 1; }
-        }
-        return sendJson(res, 200, { trained, brain: brain.stats() });
+        const texts = entries
+          .map((entry) => asString(entry.text || entry))
+          .filter((text) => text.length >= 20)
+          .map((text) => text.slice(0, 4000));
+        // One batch = one brain save, however many entries were pulled.
+        const result = brain.trainMany(texts, 'dataset:mcf');
+        return sendJson(res, 200, {
+          trained: texts.length, added: result.added,
+          knowledge_cap_reached: result.knowledge_cap_reached,
+          brain: brain.stats(),
+        });
       }
       if (method === 'POST' && route === '/dataset/fetch_rows') {
         const result = await fetchImageDataset(dataset, asString(body.name), {
           rows: Math.min(parseNumber(body.rows, 100), 2000),
+          offset: Math.max(0, parseNumber(body.offset, 0)),
         });
         return sendJson(res, 200, { ...result, stats: dataset.stats() });
       }
