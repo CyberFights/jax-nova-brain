@@ -120,7 +120,11 @@ function humanize(reply, options = {}) {
     const key = sentence.trim().toLowerCase();
     if (!key || seenSentences.has(key)) return false;
     seenSentences.add(key);
-    if (userCore.length > 8 && key.includes(userCore.replace(/[?.!]+$/, ''))) return false;
+    // Echo = the sentence IS the user's message, not merely quoting it
+    // (a saved research entry quotes the question before the answer —
+    // dropping that sentence would delete the answer itself).
+    const core = userCore.replace(/[?.!]+$/, '');
+    if (core.length > 8 && key.includes(core) && key.length < core.length * 1.6) return false;
     return true;
   }).join(' ') || out;
   out = out.replace(STOCK_OPENERS, '');

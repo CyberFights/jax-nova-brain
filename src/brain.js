@@ -342,6 +342,11 @@ function createBrain(options = {}) {
     if (!queryWords.size) return [];
     const scored = [];
     for (const entry of allKnowledge(extra)) {
+      // A recalled question is never an answer — without this, asking
+      // the same question twice could retrieve your own earlier
+      // question from memory and "answer" with it.
+      if (/\?\s*$/.test(entry.text.trim())) continue;
+      if (entry.text.trim().toLowerCase() === String(query).trim().toLowerCase()) continue;
       const entryWords = contentWords(entry.text);
       if (!entryWords.length) continue;
       const entrySet = new Set(entryWords);
