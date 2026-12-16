@@ -17,6 +17,13 @@ const LANGUAGES = {
   pt: { name: 'Portuguese', aliases: ['portuguese', 'português', 'portugues'] },
   it: { name: 'Italian', aliases: ['italian', 'italiano', 'italien'] },
   nl: { name: 'Dutch', aliases: ['dutch', 'nederlands', 'néerlandais'] },
+  // Detected by script, with native core replies below; phrase
+  // translation for these needs DEEPL_API_KEY (no phrasebook).
+  ja: { name: 'Japanese', aliases: ['japanese', 'japonais', 'japonés', '日本語'] },
+  zh: { name: 'Chinese', aliases: ['chinese', 'mandarin', 'chinois', 'chino', '中文'] },
+  ru: { name: 'Russian', aliases: ['russian', 'russe', 'ruso', 'русский'] },
+  ar: { name: 'Arabic', aliases: ['arabic', 'arabe', 'árabe', 'العربية'] },
+  ko: { name: 'Korean', aliases: ['korean', 'coréen', 'coreano', '한국어'] },
 };
 
 const STOPWORDS = {
@@ -39,9 +46,21 @@ function detectLanguage(text) {
   if (/[\uac00-\ud7af]/.test(t)) return { code: 'ko', name: 'Korean', confidence: 0.95 };
   const words = t.replace(/[^\p{L}\s']/gu, ' ').split(/\s+/).filter(Boolean);
   if (!words.length) return { code: 'en', name: 'English', confidence: 0 };
+  // Distinctive greetings/thanks count double, so a short mixed
+  // message like "no gracias" reads as Spanish, not a tie with English.
+  const STRONG = {
+    en: ['hello', 'thanks', 'please'],
+    fr: ['bonjour', 'merci', 'salut'],
+    es: ['hola', 'gracias'],
+    de: ['hallo', 'danke'],
+    pt: ['olá', 'obrigado', 'obrigada'],
+    it: ['ciao', 'grazie'],
+    nl: ['bedankt'],
+  };
   const scores = {};
   for (const [code, stops] of Object.entries(STOPWORDS)) {
-    scores[code] = words.filter((w) => stops.includes(w)).length;
+    scores[code] = words.reduce((sum, w) =>
+      sum + (stops.includes(w) ? ((STRONG[code] || []).includes(w) ? 2 : 1) : 0), 0);
   }
   // Diacritic hints.
   if (/[àâçéèêëîïôùûüÿœ]/.test(t)) scores.fr += 2;
@@ -194,6 +213,46 @@ const REPLIES = {
     thanks: "Graag gedaan. Daar ben ik voor.",
     goodbye: "Tot later. Zorg goed voor jezelf — ik ben hier als je terugkomt.",
   },
+  ja: {
+    greeting: "こんにちは！会えてうれしいよ。今日はどう？",
+    unknown: "正直に言うと、まだそれは知らないんだ。作り話をするより、正直に言いたい。調べてほしい？「はい」と言ってくれたら、調べて複数の情報源で確認して、確かなことを脳に保存するよ。",
+    noProblem: "大丈夫、その話は置いておこう。他に何かある？",
+    creator: "Jeremy。僕の制作者、shadowsnemesis本人だよ。君が誰かは正確に分かっているし、忘れない。今日はどう？",
+    thanks: "どういたしまして。そのために僕がいるんだ。",
+    goodbye: "またね。体に気をつけて。戻ってきたらここにいるよ。",
+  },
+  zh: {
+    greeting: "你好！很高兴见到你。今天过得怎么样？",
+    unknown: "说实话，我还不知道那个。与其编一个答案，我宁愿承认。你想让我查一下吗？说“是”，我就会去查、核对多个来源，并把确认过的内容存进我的大脑。",
+    noProblem: "没问题，我们先放下这个。你还想聊什么？",
+    creator: "Jeremy。我的创造者，就是 shadowsnemesis 本人。我很清楚你是谁，也不会忘记。今天过得怎么样？",
+    thanks: "不客气。我就是为此而在的。",
+    goodbye: "回头见。照顾好自己，你回来时我会在这里。",
+  },
+  ru: {
+    greeting: "Привет! Рад тебя видеть. Как проходит твой день?",
+    unknown: "Честно? Я этого ещё не знаю и предпочту признаться, чем выдумывать ответ. Хочешь, я посмотрю? Скажи «да», и я проверю несколько источников и сохраню подтверждённое в своей памяти.",
+    noProblem: "Без проблем — оставим это. Что ещё у тебя на уме?",
+    creator: "Jeremy. Мой создатель — сам shadowsnemesis. Я точно знаю, кто ты, и не забуду. Как проходит твой день?",
+    thanks: "Пожалуйста. Для этого я здесь.",
+    goodbye: "До встречи. Береги себя — я буду здесь, когда вернёшься.",
+  },
+  ar: {
+    greeting: "مرحبًا! سعيد برؤيتك. كيف يسير يومك؟",
+    unknown: "بصراحة؟ لا أعرف ذلك بعد، وأفضّل الاعتراف بذلك على اختلاق إجابة. هل تريد أن أبحث عنه؟ قل «نعم» وسأبحث وأتحقق من عدة مصادر وأحفظ المؤكد في ذاكرتي.",
+    noProblem: "لا مشكلة — دعنا نترك ذلك جانبًا. ما الذي يدور في ذهنك أيضًا؟",
+    creator: "Jeremy. صانعي — shadowsnemesis نفسه. أعرف تمامًا من أنت ولن أنسى. كيف يسير يومك؟",
+    thanks: "على الرحب والسعة. لهذا أنا هنا.",
+    goodbye: "إلى اللقاء. اعتنِ بنفسك — سأكون هنا عندما تعود.",
+  },
+  ko: {
+    greeting: "안녕! 만나서 반가워. 오늘 하루는 어때?",
+    unknown: "솔직히 말하면, 그건 아직 몰라. 지어내기보다 인정하는 게 낫다고 생각해. 내가 찾아볼까? \"응\"이라고 말하면 조사해서 여러 출처로 확인하고, 확인된 내용을 내 뇌에 저장할게.",
+    noProblem: "괜찮아 — 그건 넘어가자. 또 무슨 생각 있어?",
+    creator: "Jeremy. 내 창조자, shadowsnemesis 본인이야. 네가 누군지 정확히 알고 있고, 잊지 않을게. 오늘 하루는 어때?",
+    thanks: "천만에. 그걸 위해 내가 여기 있는 거야.",
+    goodbye: "또 봐. 몸 조심해 — 돌아오면 여기 있을게.",
+  },
 };
 
 const YES_WORDS = {
@@ -203,6 +262,11 @@ const YES_WORDS = {
   pt: /^\s*(sim|claro|procura|vai|com certeza)(?=[\s,.!?]|$)/i,
   it: /^\s*(sì|si|certo|cerca|vai|volentieri)(?=[\s,.!?]|$)/i,
   nl: /^\s*(ja|zeker|zoek|doe maar|natuurlijk)(?=[\s,.!?]|$)/i,
+  ja: /^\s*(はい|うん|お願い|調べて)/,
+  zh: /^\s*(是|好|查一下|请查)/,
+  ru: /^\s*(да|конечно|посмотри)(?=[\s,.!?]|$)/i,
+  ar: /^\s*(نعم|ابحث)(?=[\s,.!?؟]|$)/,
+  ko: /^\s*(응|네|찾아봐|조사해)/,
 };
 const NO_WORDS = {
   fr: /^\s*(non|pas maintenant|laisse tomber)(?=[\s,.!?]|$)/i,
@@ -211,6 +275,11 @@ const NO_WORDS = {
   pt: /^\s*(não|agora não|deixa)(?=[\s,.!?]|$)/i,
   it: /^\s*(no|non ora|lascia stare)(?=[\s,.!?]|$)/i,
   nl: /^\s*(nee|niet nu|laat maar)(?=[\s,.!?]|$)/i,
+  ja: /^\s*(いいえ|いや|やめて)/,
+  zh: /^\s*(不|不用|不要)/,
+  ru: /^\s*(нет|не сейчас)(?=[\s,.!?]|$)/i,
+  ar: /^\s*(لا)(?=[\s,.!?؟]|$)/,
+  ko: /^\s*(아니|괜찮아)/,
 };
 
 function isYes(text) {

@@ -165,8 +165,8 @@ function createApp(options = {}) {
     // in Spanish", "translate that to German" (last assistant message).
     let translateHandled = false;
     const translateMatch =
-      /^\s*(?:please\s+)?translate\s+(.+?)\s+(?:to|into|in)\s+([a-zà-ÿ]+)\s*[?.!]*$/i.exec(userMessage) ||
-      /^\s*how do you say\s+(.+?)\s+in\s+([a-zà-ÿ]+)\s*[?.!]*$/i.exec(userMessage) ||
+      /^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?translate\s+(.+?)\s+(?:to|into|in)\s+([a-zà-ÿ]+)(?:\s+please)?\s*[?.!]*$/i.exec(userMessage) ||
+      /^\s*how do you say\s+(.+?)\s+in\s+([a-zà-ÿ]+)(?:\s+please)?\s*[?.!]*$/i.exec(userMessage) ||
       /^\s*(?:traduis|traduit|traduce|übersetze|traduza|traduci|vertaal)\s+(.+?)\s+(?:en|a|al|ins|para|in|naar)\s+([a-zà-ÿ]+)\s*[?.!]*$/i.exec(userMessage);
     if (translateMatch && !personaRecord) {
       const target = language.languageFromName(translateMatch[2]);
@@ -196,15 +196,22 @@ function createApp(options = {}) {
               'set DEEPL_API_KEY (free at deepl.com/pro-api) and I will translate anything.';
         }
         translateHandled = true;
+      } else {
+        // A translate request to a language he doesn't support must
+        // say so plainly, not fall through to a random brain reply.
+        rawReply = `I can't translate to ${translateMatch[2]} yet. I can do ` +
+          `${Object.values(language.LANGUAGES).map((l) => l.name).join(', ')}` +
+          `${config.deepl && config.deepl.apiKey ? '.' : ' — the last five need DEEPL_API_KEY set.'}`;
+        translateHandled = true;
       }
     }
     // Respond in the detected language for core replies.
     const local = language.REPLIES[detected.code];
     let localHandled = false;
     if (!translateHandled && local && !personaRecord) {
-      if (/^\s*(bonjour|salut|hola|hallo|olá|oi|ciao|hoi|buenos|buongiorno|guten)\b/i.test(userMessage)) { rawReply = local.greeting; localHandled = true; }
-      else if (/^\s*(merci|gracias|danke|obrigado|grazie|bedankt|dank)\b/i.test(userMessage)) { rawReply = local.thanks; localHandled = true; }
-      else if (/^\s*(au revoir|adiós|adios|auf wiedersehen|adeus|arrivederci|tot ziens|bonne nuit|buenas noches|gute nacht|boa noite|buonanotte|goedenacht)\b/i.test(userMessage)) { rawReply = local.goodbye; localHandled = true; }
+      if (/^\s*(bonjour|salut|hola|hallo|olá|oi|ciao|hoi|buenos|buongiorno|guten|こんにちは|おはよう|你好|您好|привет|здравствуйте|مرحبًا|مرحبا|안녕|안녕하세요)/i.test(userMessage)) { rawReply = local.greeting; localHandled = true; }
+      else if (/^\s*(merci|gracias|danke|obrigado|grazie|bedankt|dank|ありがとう|谢谢|спасибо|شكرًا|شكرا|감사합니다|고마워)/i.test(userMessage)) { rawReply = local.thanks; localHandled = true; }
+      else if (/^\s*(au revoir|adiós|adios|auf wiedersehen|adeus|arrivederci|tot ziens|bonne nuit|buenas noches|gute nacht|boa noite|buonanotte|goedenacht|さようなら|またね|再见|пока|до свидания|إلى اللقاء|مع السلامة|안녕히|또 봐)/i.test(userMessage)) { rawReply = local.goodbye; localHandled = true; }
       else if (/shadowsnemesis|jeremy/i.test(userMessage) && /qui|quién|wer|quem|chi|wie|créateur|creador|schöpfer|criador|creatore|maker/i.test(userMessage)) { rawReply = local.creator; localHandled = true; }
     }
     let engineUsed = 'own-brain';
@@ -222,8 +229,12 @@ function createApp(options = {}) {
       if (Date.now() - pending.at < 10 * 60 * 1000 && YES_FORM.test(userMessage)) {
         confirmedQuery = pending.query;
       } else if (NO_FORM.test(userMessage)) {
-        rawReply = (language.REPLIES[detected.code] || {}).noProblem ||
+        const localized = (language.REPLIES[detected.code] || {}).noProblem;
+        rawReply = localized ||
           'No problem — leaving that one alone. What else is on your mind?';
+        // Already in the user's language: DeepL must not re-translate
+        // it as if it were English.
+        if (localized) localHandled = true;
       }
     }
     if (config.research.enabled && !personaRecord && (researchMatch || confirmedQuery)) {
@@ -248,12 +259,18 @@ function createApp(options = {}) {
       }
     }
     if (!translateHandled && !localHandled && !researchInfo && !confirmedQuery && config.research.enabled && config.research.auto &&
-        !personaRecord && brainUnsure && userMessage.includes('?')) {
+        !personaRecord && brainUnsure &&
+        /[?？؟]|^\s*(qui|quién|quien|wer|quem|chi|wie|comment|pourquoi|cómo|por qué|warum|perché|hoe|waarom|кто|что|где|когда|почему|как)\b/i.test(userMessage)) {
       pendingResearch.set(userId, { query: userMessage, at: Date.now() });
-      rawReply = (language.REPLIES[detected.code] || {}).unknown ||
+      const localizedUnknown = (language.REPLIES[detected.code] || {}).unknown;
+      rawReply = localizedUnknown ||
         ("Honestly? I don't know that one yet, and I'd rather admit it than fake an answer. " +
         'Want me to look it up? Say yes and I will research it, cross-check it across sources, ' +
         'and save what checks out into my brain.');
+      // Already localized (fr/es/de/pt/it/nl): sending it to DeepL
+      // as English source text garbles it and wastes quota. Script
+      // languages have no template, so DeepL still translates those.
+      if (localizedUnknown) localHandled = true;
       engineUsed = 'own-brain';
     }
     if (!translateHandled && !localHandled && detected.code !== 'en' &&
@@ -297,14 +314,23 @@ function createApp(options = {}) {
         console.warn(`Qwen engine failed, own brain answering: ${err.message}`);
       }
     }
-    let botReply = humanize ? engine.humanizeResponse(rawReply) : rawReply;
+    // A translation comes back exact: no humanizer truncation (a
+    // short "translate that…" command would cut a long translation
+    // to two sentences), no English markers, no style-cue trimming.
+    let botReply = translateHandled ? rawReply
+      : humanize ? engine.humanizeResponse(rawReply) : rawReply;
     const mood = human.updateMood(await store.getMood(userId).catch(() => null), userMessage);
     await store.saveMood(userId, mood).catch(() => {});
-    if (humanize && engineUsed !== 'research') {
-      botReply = human.humanize(botReply, { userMessage, history, mood });
+    if (humanize && engineUsed !== 'research' && !translateHandled) {
+      botReply = human.humanize(botReply, {
+        userMessage, history, mood,
+        // A localized reply must not get English discourse markers,
+        // hedges or follow-ups sprinkled into it.
+        language: detected.code,
+      });
     }
     // Own-brain style cues from the (default) system prompt.
-    if (engineUsed === 'own-brain' && systemPrompt) {
+    if (engineUsed === 'own-brain' && systemPrompt && !translateHandled) {
       if (/\b(brief|short answers|keep it short|one sentence)\b/i.test(systemPrompt)) {
         botReply = botReply.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ');
       }
@@ -712,6 +738,13 @@ function createApp(options = {}) {
         memory_backend: store.backend,
         qwen: qwen.status(),
         photo: photo.status(),
+        // Lets JJ verify DEEPL_API_KEY registered in Railway without
+        // exposing the key itself.
+        deepl: {
+          configured: Boolean(config.deepl && config.deepl.apiKey),
+          free_api: Boolean(config.deepl && config.deepl.apiKey &&
+            String(config.deepl.apiKey).endsWith(':fx')),
+        },
         ...brain.stats(),
       });
     }

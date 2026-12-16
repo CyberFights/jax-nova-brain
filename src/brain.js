@@ -497,8 +497,9 @@ function createBrain(options = {}) {
     const myName = persona ? persona.person_name : (context.agentName || 'Jax Nova');
     const userName = known.name || '';
     const learned = extractUserFacts(text);
-    const isQuestion = /\?\s*$/.test(text) ||
+    const isQuestion = /[?？؟]\s*$/.test(text) ||
       /^(what|who|where|when|why|how|can|could|do|does|did|is|are|will|would|should)\b/.test(lower) ||
+      /^(qui|quién|quien|wer|quem|chi|wie|comment|pourquoi|cómo|por qué|warum|perché|hoe|waarom|кто|что|где|когда|почему|как)\b/.test(lower) ||
       /^(tell me about|explain|describe|define)\b/.test(lower);
 
     const done = (reply, unsure = false) => ({ text: rememberReply(reply), learned, unsure });

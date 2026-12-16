@@ -112,7 +112,10 @@ function callbackFrom(history, currentMessage) {
 function humanize(reply, options = {}) {
   const userMessage = String(options.userMessage || '');
   const mood = options.mood || { label: 'neutral' };
-  let out = contract(String(reply || '').trim());
+  // Non-English replies keep energy matching and de-duplication, but
+  // English contractions/markers/hedges/follow-ups would corrupt them.
+  const english = !options.language || options.language === 'en';
+  let out = english ? contract(String(reply || '').trim()) : String(reply || '').trim();
   // Never echo the user's message back, never repeat a sentence.
   const userCore = userMessage.replace(/^jax[, ]+/i, '').trim().toLowerCase();
   const seenSentences = new Set();
@@ -127,7 +130,7 @@ function humanize(reply, options = {}) {
     if (core.length > 8 && key.includes(core) && key.length < core.length * 1.6) return false;
     return true;
   }).join(' ') || out;
-  out = out.replace(STOCK_OPENERS, '');
+  if (english) out = out.replace(STOCK_OPENERS, '');
   if (out) out = out[0].toUpperCase() + out.slice(1);
 
   // Anti-repetition: never open the same way twice in a row.
@@ -147,18 +150,18 @@ function humanize(reply, options = {}) {
 
   // Discourse marker sometimes, mood-flavoured — not every reply.
   const seed = userMessage + out.slice(0, 24);
-  if (out.length > 60 && hash(seed) % 3 === 0 && !/^(honestly|look|well|hey|ha|okay|real talk)/i.test(out)) {
+  if (english && out.length > 60 && hash(seed) % 3 === 0 && !/^(honestly|look|well|hey|ha|okay|real talk)/i.test(out)) {
     const marker = pick(MARKERS[mood.label] || MARKERS.neutral, seed);
     out = `${marker} ${out[0].toLowerCase()}${out.slice(1)}`;
   }
 
   // Imperfection: occasional self-correction / hedge, kept rare.
-  if (out.length > 140 && hash(seed + 'imp') % 7 === 0) {
+  if (english && out.length > 140 && hash(seed + 'imp') % 7 === 0) {
     out = out.replace(/\. /, ' — well, mostly. ');
   }
 
   // Follow-up question / callback on longer exchanges, sometimes.
-  if (options.allowFollowUp !== false && userMessage.length > 40 &&
+  if (english && options.allowFollowUp !== false && userMessage.length > 40 &&
       !out.includes('?') && hash(seed + 'fu') % 3 === 0) {
     const callback = callbackFrom(options.history, userMessage);
     out += ` ${callback || pick([

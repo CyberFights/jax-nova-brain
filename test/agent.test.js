@@ -9,10 +9,10 @@ const { createBrain, extractUserFacts } = require('../src/brain');
 const { memoryStore } = require('../src/store');
 const engine = require('../src/engine');
 
-async function startApp(t, env = {}) {
+async function startApp(t, env = {}, deps = {}) {
   const config = loadConfig({ BRAIN_FILE: '', ...env });
   config.brain.file = null; // in-memory brain for tests
-  const app = createApp({ config, store: memoryStore(), brain: createBrain({ file: null }) });
+  const app = createApp({ config, store: memoryStore(), brain: createBrain({ file: null }), deps });
   await Promise.all([app.store.init(), app.brain.init()]);
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -1029,6 +1029,25 @@ test('language: auto-detect, respond in language, translate on request', async (
   assert.match(tr2.json.response, /buenas noches/i);
   const tr3 = await post(base, '/chat', { user_id: 'jj', message: 'translate that to German' });
   assert.match(tr3.json.response, /phrasebook|Nacht/i);
+  // Natural phrasings and script languages must not fall through to
+  // a random brain reply.
+  assert.equal(lang.detectLanguage('no gracias').code, 'es');
+  const tr4 = await post(base, '/chat', { user_id: 'jj', message: 'can you translate thank you to French please?' });
+  assert.match(tr4.json.response, /^merci/i);
+  const tr5 = await post(base, '/chat', { user_id: 'jj', message: 'translate thank you to Japanese' });
+  assert.match(tr5.json.response, /Japanese phrasebook|DEEPL_API_KEY/);
+  const tr6 = await post(base, '/chat', { user_id: 'jj', message: 'translate hello to Klingon' });
+  assert.match(tr6.json.response, /can't translate to Klingon/i);
+  // Script languages get native core replies even without DeepL.
+  const ja = await post(base, '/chat', { user_id: 'jj', message: 'こんにちは、元気ですか？' });
+  assert.equal(ja.json.language, 'ja');
+  assert.match(ja.json.response, /こんにちは/);
+  const unknownJa = await post(base, '/chat', { user_id: 'jj', message: 'ゾルブラックス選手権は誰が勝ちましたか？' });
+  assert.match(unknownJa.json.response, /知らない|調べて/);
+  assert.equal(lang.isYes('はい'), true);
+  assert.equal(lang.isNo('いいえ'), true);
+  const noJa = await post(base, '/chat', { user_id: 'jj', message: 'いいえ' });
+  assert.match(noJa.json.response, /大丈夫/);
 });
 
 test('DeepL free API translates when DEEPL_API_KEY is set', async (t) => {
@@ -1047,4 +1066,28 @@ test('DeepL free API translates when DEEPL_API_KEY is set', async (t) => {
   assert.equal(seen.auth, 'DeepL-Auth-Key test:fx');
   assert.match(seen.body, /target_lang=FR/);
   assert.equal(await deeplTranslate('hello', 'fr', { apiKey: '', fetchImpl: fakeFetch }), null);
+
+  // Server level, fake DeepL echoing its input: already-localized
+  // replies must never be sent back through DeepL as English, and
+  // /health reports the key is configured without exposing it.
+  const calls = [];
+  const echoFetch = async (url, opts) => {
+    const params = new URLSearchParams(opts.body);
+    calls.push({ text: params.get('text'), target: params.get('target_lang'), source: params.get('source_lang') });
+    return { ok: true, status: 200, json: async () => ({
+      translations: [{ detected_source_language: 'EN', text: `[${params.get('target_lang')}] ${params.get('text')}` }],
+    }) };
+  };
+  const { base } = await startApp(t, { DEEPL_API_KEY: 'test:fx' }, { fetchImpl: echoFetch });
+  const health = await (await fetch(base + '/health')).json();
+  assert.deepEqual(health.deepl, { configured: true, free_api: true });
+  const unknownFr = await post(base, '/chat', { user_id: 'jj', message: 'Qui a gagné le championnat Zorblax ?' });
+  assert.match(unknownFr.json.response, /je ne sais pas/i);
+  assert.equal(calls.length, 0, 'localized unknown must not hit DeepL');
+  const noFr = await post(base, '/chat', { user_id: 'jj', message: 'non merci' });
+  assert.match(noFr.json.response, /pas de problème/i);
+  assert.equal(calls.length, 0, 'localized no-problem must not hit DeepL');
+  const ja = await post(base, '/chat', { user_id: 'jj', message: 'translate thank you to Japanese' });
+  assert.match(ja.json.response, /^\[JA\] thank you$/);
+  assert.equal(calls[0].target, 'JA');
 });

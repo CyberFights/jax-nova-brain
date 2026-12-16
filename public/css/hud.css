@@ -1232,3 +1232,37 @@ body.asleep #reactorWrap::after {
   .lock-form input { font-size: 16px; } /* stops iOS zoom-on-focus */
   .lock-form button { padding: 0 14px; letter-spacing: 0.14em; }
 }
+
+/* ─────────────────────── mobile layout (phones) ───────────────────────
+   The desktop cockpit is a fixed-height grid; on a phone the JAX BRAIN
+   panel overflowed over the display and hid the chat console. On small
+   screens the shell becomes one scrolling column: header, reactor +
+   console first, then display/brain panels, dock pinned at the bottom. */
+@media (max-width: 700px) {
+  html, body { height: auto; min-height: 100dvh; overflow-x: hidden; overflow-y: auto; }
+  .shell {
+    display: flex; flex-direction: column;
+    height: auto; min-height: 100dvh;
+    padding: 8px 8px 76px; gap: 10px;
+    perspective: none; overflow: visible;
+  }
+  .hud-head { order: 1; min-height: 54px; flex: 0 0 auto; }
+  .core { order: 2; flex: 0 0 auto; justify-content: flex-start; width: 100%; }
+  .rail-right { order: 3; flex: 0 0 auto; max-height: none; width: 100%; }
+  .rail-left { display: none; }
+  .dock {
+    order: 4; position: fixed; left: 8px; right: 8px; bottom: 8px;
+    z-index: 40; min-height: 56px;
+  }
+  .reactor-wrap { width: min(30vh, 68vw); margin-top: 2px; }
+  .transcript { width: 100%; max-height: 32vh; overflow-y: auto; }
+  .console { width: 100%; }
+  .console input, .field input, .field select, .hud-select { font-size: 16px; } /* no iOS zoom */
+  .quick-actions { flex-wrap: wrap; justify-content: center; }
+  .panel { width: 100%; }
+  .panel:hover { transform: none; }
+  .display-panel { flex: 0 0 auto; min-height: 160px; }
+  .display-stack { max-height: 40vh; }
+  .field .mini { width: 100%; min-height: 40px; }
+  .head-status .chip:nth-child(n+2) { display: none; }
+}

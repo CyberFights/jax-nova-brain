@@ -85,6 +85,24 @@ Fields: `user_id`, `message`, optional `system_p` (a "You are X" line
 renames the persona), `humanize`, `person_name` (chat as a saved
 persona), `learn_personality`, `learn_from_chat`. `/chat` is an alias.
 
+### Languages + translation
+
+Language is auto-detected and core replies (greeting, thanks, goodbye,
+creator, "I don't know — want me to look it up?", yes/no) answer in
+that language: English, French, Spanish, German, Portuguese, Italian,
+Dutch, Japanese, Chinese, Russian, Arabic, Korean. The response
+includes a `language` field.
+
+Translate on request: *"translate thank you to French"*,
+*"can you translate that into Spanish please?"*,
+*"how do you say good night in Japanese?"*. With `DEEPL_API_KEY` set
+(free key from deepl.com/pro-api, 500k chars/month; free keys end in
+`:fx`) DeepL does fluent translation and full replies in the detected
+language; without it, a built-in phrasebook covers common phrases in
+the first seven languages. `GET /health` reports
+`deepl: {configured, free_api}` so you can verify the key registered
+without exposing it.
+
 ### Battle
 
 ```bash
