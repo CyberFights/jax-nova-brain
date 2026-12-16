@@ -1,0 +1,93 @@
+'use strict';
+
+const { DEFAULT_PERSONALITY } = require('./default-personality');
+
+function int(value, fallback) {
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+function floatIn(value, fallback, min, max) {
+  const n = typeof value === 'number' ? value : parseFloat(value);
+  return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+}
+function bool(value, fallback) {
+  if (value == null || value === '') return fallback;
+  if (typeof value === 'boolean') return value;
+  const s = String(value).trim().toLowerCase();
+  if (['true', '1', 'yes', 'y', 'on'].includes(s)) return true;
+  if (['false', '0', 'no', 'n', 'off'].includes(s)) return false;
+  return fallback;
+}
+
+/**
+ * One config for the whole AI. The brain is built into this project
+ * (src/brain.js) — it does not depend on any pre-existing AI.
+ */
+function loadConfig(env = process.env) {
+  return {
+    port: int(env.PORT, 8080),
+    bodyLimitBytes: int(env.REQUEST_BODY_LIMIT_BYTES, 1024 * 1024),
+    agentApiKey: env.AGENT_API_KEY || '',
+    defaultSystemPrompt: env.DEFAULT_SYSTEM_PROMPT || DEFAULT_PERSONALITY,
+    // Existing-database knowledge source (read-only), e.g. Male Cyber
+    // Fighters. KNOWLEDGE_MONGODB_URI turns it on.
+    // Optional Qwen engine (off by default; own brain is the fallback).
+    qwen: {
+      enabled: bool(env.QWEN_ENABLED, false),
+      modelUrl: env.QWEN_MODEL_URL || '',
+      modelPath: env.QWEN_MODEL_PATH || './data/models/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf',
+      serverUrl: env.QWEN_SERVER_URL || '',
+      contextSize: int(env.QWEN_CONTEXT_SIZE, 4096),
+      maxTokens: int(env.QWEN_MAX_TOKENS, 512),
+      temperature: Number(env.QWEN_TEMPERATURE) || 0.8,
+      timeoutMs: int(env.QWEN_TIMEOUT_MS, 120000),
+    },
+    // Optional photo engine (FLUX.1-schnell local, off by default).
+    photo: {
+      enabled: bool(env.PHOTO_ENABLED, false),
+      serverUrl: env.PHOTO_SERVER_URL || '',
+      sdBin: env.PHOTO_SD_BIN || 'sd-cli',
+      modelDir: env.PHOTO_MODEL_DIR || './data/models/flux',
+      steps: int(env.PHOTO_STEPS, 4),
+      referenceStrength: Number(env.PHOTO_REFERENCE_STRENGTH) || 0.55,
+      timeoutMs: int(env.PHOTO_TIMEOUT_MS, 600000),
+    },
+    research: {
+      enabled: bool(env.RESEARCH_ENABLED, true),
+      auto: bool(env.RESEARCH_AUTO, true),
+      maxPages: int(env.RESEARCH_MAX_PAGES, 6),
+      timeoutMs: int(env.RESEARCH_TIMEOUT_MS, 12000),
+    },
+    knowledge: {
+      uri: env.KNOWLEDGE_MONGODB_URI || '',
+      db: env.KNOWLEDGE_MONGODB_DB || '',
+      collections: (env.KNOWLEDGE_COLLECTIONS || '')
+        .split(',').map((c) => c.trim()).filter(Boolean),
+      maxDocs: int(env.KNOWLEDGE_MAX_DOCS, 500),
+      refreshMs: int(env.KNOWLEDGE_REFRESH_MS, 300000),
+    },
+
+    // The brain is built in (src/brain.js). No provider, no API key,
+    // no network. BRAIN_FILE is where what it learns is stored.
+    brain: {
+      file: env.BRAIN_FILE || './data/brain.json',
+      mongoUri: env.MONGODB_URI || env.MONGO_URL || env.MONGO_PUBLIC_URL || '',
+      mongoDb: env.MONGODB_DB || 'jax_nova',
+      creativity: floatIn(env.BRAIN_CREATIVITY, 0.7, 0, 1),
+      maxTokens: int(env.AI_MAX_TOKENS, 250),
+      personaMaxTokens: int(env.PERSONA_CHAT_MAX_TOKENS, 800),
+    },
+
+    memory: {
+      historyLimit: int(env.MODEL_HISTORY_LIMIT, 10),
+      charLimit: int(env.MODEL_MEMORY_CHAR_LIMIT, 6000),
+      file: env.MEMORY_FILE || './data/memory.json',
+      mongoUri: env.MONGODB_URI || env.MONGO_URL || env.MONGO_PUBLIC_URL || '',
+      mongoDb: env.MONGODB_DB || 'jax_nova',
+    },
+
+    humanizeDefault: bool(env.RESPONSE_HUMANIZER_ENABLED, true),
+  };
+}
+
+module.exports = { loadConfig, int, floatIn, bool };

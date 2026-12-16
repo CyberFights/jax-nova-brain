@@ -1,0 +1,249 @@
+'use strict';
+
+/**
+ * Internet research with cross/multi-reference verification.
+ *
+ * Searches keyless sources (DuckDuckGo, Bing RSS, Wikipedia), fetches the
+ * top pages, extracts candidate factual sentences, and cross-checks them
+ * across INDEPENDENT domains: a claim only counts as verified when at
+ * least two different sites agree on it (shared key terms + numbers).
+ * The verified result — and only the verified result — is saved into
+ * Jax Nova's brain as learned knowledge, with its sources.
+ *
+ * No API key, no outside AI. The brain itself stays offline-capable;
+ * research is a tool it uses, and everything it saves stays its own.
+ */
+
+const STOP = new Set(('the a an and or of to in on for with is are was were be been it its this that ' +
+  'as at by from who what when where why how which can could do does did').split(' '));
+
+const words = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
+  .split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w));
+const numbersIn = (text) => (String(text).match(/\d[\d,.]*/g) || []).map((n) => n.replace(/,/g, ''));
+const domainOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const stripTags = (html) => String(html || '')
+  .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+  .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ')
+  .replace(/\s+/g, ' ').trim();
+
+function isPublicUrl(url) {
+  try {
+    const u = new URL(url);
+    if (!['http:', 'https:'].includes(u.protocol)) return false;
+    const host = u.hostname.toLowerCase();
+    if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host)) return false;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return false;
+    if (host === '::1' || host.startsWith('fc') || host.startsWith('fd')) return false;
+    return true;
+  } catch { return false; }
+}
+
+async function fetchText(fetchImpl, url, timeoutMs, maxBytes = 600000) {
+  const res = await fetchImpl(url, {
+    headers: { 'user-agent': 'JaxNova/1.0 (research; +https://male-cyber-fighters.com)' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  return text.slice(0, maxBytes);
+}
+
+/* ---------------- search providers (keyless) ---------------- */
+async function searchDuckDuckGo(fetchImpl, query, timeoutMs) {
+  const html = await fetchText(fetchImpl,
+    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, timeoutMs);
+  const results = [];
+  const linkRe = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+  const snipRe = /<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
+  const snippets = [...html.matchAll(snipRe)].map((m) => stripTags(m[1]));
+  let i = 0;
+  for (const m of html.matchAll(linkRe)) {
+    let url = m[1];
+    const uddg = /[?&]uddg=([^&]+)/.exec(url);
+    if (uddg) url = decodeURIComponent(uddg[1]);
+    if (isPublicUrl(url)) {
+      results.push({ title: stripTags(m[2]), url, snippet: snippets[i] || '', via: 'duckduckgo' });
+    }
+    i += 1;
+  }
+  return results;
+}
+async function searchBing(fetchImpl, query, timeoutMs) {
+  const xml = await fetchText(fetchImpl,
+    `https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}`, timeoutMs);
+  const results = [];
+  for (const item of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const pick = (tag) => {
+      const m = new RegExp(`<${tag}>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${tag}>`).exec(item[1]);
+      return m ? stripTags(m[1]) : '';
+    };
+    const url = pick('link');
+    if (isPublicUrl(url)) {
+      results.push({ title: pick('title'), url, snippet: pick('description'), via: 'bing' });
+    }
+  }
+  return results;
+}
+async function searchWikipedia(fetchImpl, query, timeoutMs) {
+  const json = JSON.parse(await fetchText(fetchImpl,
+    `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=${encodeURIComponent(query)}`,
+    timeoutMs));
+  return (json.query?.search || []).map((hit) => ({
+    title: hit.title,
+    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`,
+    snippet: stripTags(hit.snippet),
+    via: 'wikipedia',
+  }));
+}
+
+/* ---------------- verification ---------------- */
+function candidateSentences(query, sources) {
+  const qWords = new Set(words(query));
+  const candidates = [];
+  for (const source of sources) {
+    const text = `${source.snippet || ''}. ${source.pageText || ''}`;
+    for (const raw of text.split(/(?<=[.!?])\s+/)) {
+      const sentence = raw.trim();
+      if (sentence.length < 40 || sentence.length > 320) continue;
+      const sWords = new Set(words(sentence));
+      let overlap = 0;
+      for (const w of qWords) if (sWords.has(w)) overlap += 1;
+      if (overlap < Math.min(2, qWords.size)) continue;
+      candidates.push({
+        text: sentence, domain: source.domain, url: source.url,
+        overlap, numbers: numbersIn(sentence), wordSet: sWords,
+      });
+    }
+  }
+  return candidates;
+}
+
+function verifyClaims(query, sources) {
+  const candidates = candidateSentences(query, sources);
+  // A claim is supported by another candidate from a DIFFERENT domain
+  // sharing most key terms and, when numbers are present, the same numbers.
+  for (const c of candidates) {
+    const supporters = new Set([c.domain]);
+    for (const other of candidates) {
+      if (other.domain === c.domain) continue;
+      let shared = 0;
+      for (const w of c.wordSet) if (other.wordSet.has(w)) shared += 1;
+      const similarity = shared / Math.max(1, Math.min(c.wordSet.size, other.wordSet.size));
+      const numbersAgree = !c.numbers.length || !other.numbers.length ||
+        c.numbers.some((n) => other.numbers.includes(n));
+      if (similarity >= 0.45 && numbersAgree) supporters.add(other.domain);
+    }
+    c.support = supporters.size;
+    c.supporters = [...supporters];
+    c.score = c.support * 10 + c.overlap;
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const verified = [];
+  const usedDomains = new Set();
+  for (const c of candidates) {
+    if (c.support < 2) break;
+    if (verified.some((v) => {
+      let shared = 0;
+      for (const w of v.wordSet) if (c.wordSet.has(w)) shared += 1;
+      return shared / Math.max(1, Math.min(v.wordSet.size, c.wordSet.size)) > 0.7;
+    })) continue;
+    verified.push(c);
+    c.supporters.forEach((d) => usedDomains.add(d));
+    if (verified.length >= 3) break;
+  }
+  const totalDomains = new Set(sources.map((s) => s.domain)).size;
+  const confidence = verified.length
+    ? Math.min(0.98, 0.45 + 0.18 * Math.max(...verified.map((v) => v.support)) +
+        0.1 * Math.min(2, verified.length - 1))
+    : candidates.length ? 0.3 : 0;
+  return { verified, candidates: candidates.slice(0, 8), confidence, totalDomains };
+}
+
+/* ---------------- main entry ---------------- */
+async function research(query, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs || 12000;
+  const maxPages = options.maxPages || 6;
+  const providers = options.providers || [
+    ['duckduckgo', searchDuckDuckGo],
+    ['bing', searchBing],
+    ['wikipedia', searchWikipedia],
+  ];
+  const settled = await Promise.allSettled(providers.map(([, fn]) => fn(fetchImpl, query, timeoutMs)));
+  const providerErrors = settled
+    .map((r, i) => (r.status === 'rejected' ? `${providers[i][0]}: ${r.reason.message}` : null))
+    .filter(Boolean);
+  const seen = new Set();
+  const results = [];
+  for (const r of settled) {
+    if (r.status !== 'fulfilled') continue;
+    for (const hit of r.value) {
+      const domain = domainOf(hit.url);
+      if (!domain || seen.has(hit.url)) continue;
+      seen.add(hit.url);
+      results.push({ ...hit, domain });
+    }
+  }
+  // Prefer one result per domain first (independence), then fill up.
+  const byDomain = [];
+  const rest = [];
+  const usedDomains = new Set();
+  for (const hit of results) {
+    if (!usedDomains.has(hit.domain)) { usedDomains.add(hit.domain); byDomain.push(hit); }
+    else rest.push(hit);
+  }
+  const chosen = [...byDomain, ...rest].slice(0, maxPages + 4);
+
+  // Fetch pages for full text (snippets alone are thin evidence).
+  const sources = await Promise.all(chosen.map(async (hit, index) => {
+    let pageText = '';
+    if (index < maxPages) {
+      try {
+        pageText = stripTags(await fetchText(fetchImpl, hit.url, timeoutMs)).slice(0, 20000);
+      } catch { /* snippet still counts */ }
+    }
+    return { ...hit, pageText };
+  }));
+
+  const { verified, candidates, confidence, totalDomains } = verifyClaims(query, sources);
+  const answer = verified.length
+    ? verified.map((v) => v.text).join(' ')
+    : candidates.length
+      ? candidates[0].text
+      : '';
+  const citedSources = [...new Map(sources.map((s) => [s.domain, s])).values()]
+    .map((s) => ({ title: s.title, url: s.url, domain: s.domain, via: s.via }));
+  return {
+    query,
+    answer,
+    verified: verified.length > 0,
+    confidence: Number(confidence.toFixed(2)),
+    supporting_domains: verified.length ? Math.max(...verified.map((v) => v.support)) : 0,
+    sources_checked: totalDomains,
+    claims: verified.map((v) => ({ text: v.text, support: v.support, supporters: v.supporters })),
+    sources: citedSources,
+    provider_errors: providerErrors,
+  };
+}
+
+/** Research, then save ONLY the verified result into the brain. */
+async function researchAndLearn(brain, query, options = {}) {
+  const result = await research(query, options);
+  let saved = false;
+  if (result.verified && options.save !== false) {
+    const domains = [...new Set(result.claims.flatMap((c) => c.supporters))].join(', ');
+    const entry = `Verified research on "${query}": ${result.answer} ` +
+      `(cross-checked across ${result.supporting_domains} independent sources: ${domains}; ` +
+      `confidence ${result.confidence})`;
+    brain.train(entry, 'research');
+    saved = true;
+  }
+  return { ...result, saved_to_brain: saved };
+}
+
+module.exports = { research, researchAndLearn, verifyClaims, isPublicUrl };
