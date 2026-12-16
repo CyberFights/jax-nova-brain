@@ -599,3 +599,19 @@ test('failsafe reports what, where, and fixes — secrets redacted', async (t) =
   assert.ok(Array.isArray(chat.json.fixes) && chat.json.fixes.length >= 1);
   assert.ok(chat.json.where);
 });
+
+test('discord live fixes: no echo/repeat, hows your day, creator recognised', async (t) => {
+  const human = require('../src/human');
+  const deduped = human.humanize("Alright, Jax how's it going? Alright, Jax how's it going?",
+    { userMessage: "how's your day?", history: [], mood: { label: 'warm' } });
+  assert.equal((deduped.match(/how's it going/g) || []).length, 1);
+  const { base } = await startApp(t);
+  const intro = await post(base, '/wrestling_chat', { user_id: 'discord-jj', message: 'Jax my name is Jeremy' });
+  assert.match(intro.json.response, /creator/i);
+  assert.match(intro.json.response, /shadowsnemesis/i);
+  const day = await post(base, '/wrestling_chat', {
+    user_id: 'discord-jj', message: "So far so good Jax, how's your day?",
+  });
+  assert.doesNotMatch(day.json.response, /Alright, Jax how's it going\? Alright/);
+  assert.match(day.json.response, /day|quiet|complain|here/i);
+});

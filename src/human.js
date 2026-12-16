@@ -108,6 +108,16 @@ function humanize(reply, options = {}) {
   const userMessage = String(options.userMessage || '');
   const mood = options.mood || { label: 'neutral' };
   let out = contract(String(reply || '').trim());
+  // Never echo the user's message back, never repeat a sentence.
+  const userCore = userMessage.replace(/^jax[, ]+/i, '').trim().toLowerCase();
+  const seenSentences = new Set();
+  out = out.split(/(?<=[.!?])\s+/).filter((sentence) => {
+    const key = sentence.trim().toLowerCase();
+    if (!key || seenSentences.has(key)) return false;
+    seenSentences.add(key);
+    if (userCore.length > 8 && key.includes(userCore.replace(/[?.!]+$/, ''))) return false;
+    return true;
+  }).join(' ') || out;
   out = out.replace(STOCK_OPENERS, '');
   if (out) out = out[0].toUpperCase() + out.slice(1);
 

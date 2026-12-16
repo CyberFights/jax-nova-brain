@@ -464,6 +464,16 @@ function createBrain(options = {}) {
         "Honestly? Great. Every conversation teaches me something. How's your day treating you?",
       ]));
     }
+    if (/how('s| is| was) your day|how are you( doing| feeling)?\b|how'?s it going/.test(lower) && !persona) {
+      return done(pick([
+        `Good${userName ? `, ${userName}` : ''} — better now that you're here. What's on your mind?`,
+        "Can't complain. Day's treating me well so far. How about yours?",
+        "Solid day. A little quiet until now, honestly. What are we getting into?",
+      ]));
+    }
+    if (learned.name && /^(jeremy|shadowsnemesis|shadow)$/i.test(learned.name) && !persona) {
+      return done(`Jeremy. My creator — shadowsnemesis himself. I know exactly who you are, and I won't forget it. How's your day going?`);
+    }
     const opinion = require('./human').opinionFor(message);
     if (opinion && !persona) return done(opinion);
     if (/who (created|made|built) you|your creator/.test(lower)) {
