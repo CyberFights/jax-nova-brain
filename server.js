@@ -39,6 +39,8 @@ const { DatasetLibrary } = require('./src/dataset');
 const { TEXT_DATASETS, IMAGE_DATASETS, trainTextDataset, fetchImageDataset } = require('./src/datasets-registry');
 const { researchAndLearn } = require('./src/research');
 const human = require('./src/human');
+const language = require('./src/language');
+const { deeplTranslate } = require('./src/deepl');
 const { describeError, installProcessFailsafe } = require('./src/failsafe');
 const { createStore, SCOPES, personaScope } = require('./src/store');
 const engine = require('./src/engine');
@@ -86,8 +88,8 @@ function createApp(options = {}) {
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
   // Questions Jax admitted he doesn't know, awaiting a yes to look up.
   const pendingResearch = new Map(); // userId -> { query, at }
-  const YES_FORM = /^\s*(yes|yeah|yep|yup|ya|sure|ok|okay|please|go ahead|do it|look it up|search it|find out|absolutely|definitely|of course)\b/i;
-  const NO_FORM = /^\s*(no|nah|nope|not now|never mind|nevermind|skip it|don't|do not)\b/i;
+  const YES_FORM = { test: (t) => language.isYes(t) };
+  const NO_FORM = { test: (t) => language.isNo(t) };
   const historyLimit = config.memory.historyLimit;
 
   const shouldHumanize = (value, fallback = config.humanizeDefault) =>
@@ -145,6 +147,7 @@ function createApp(options = {}) {
       } catch { /* recall is best-effort */ }
     }
 
+    const detected = language.detectLanguage(userMessage);
     const knownFacts = personaRecord ? {} : await store.getChatPersonality(userId);
     const nameMatch = /you are ([A-Z][a-z]+(?: [A-Z][a-z]+)?)/i.exec(systemPrompt);
     const result = brain.respond({
@@ -158,6 +161,52 @@ function createApp(options = {}) {
       recalledTexts,
     });
     let rawReply = result.text;
+    // Translate-on-request: "translate X to French", "how do you say X
+    // in Spanish", "translate that to German" (last assistant message).
+    let translateHandled = false;
+    const translateMatch =
+      /^\s*(?:please\s+)?translate\s+(.+?)\s+(?:to|into|in)\s+([a-zà-ÿ]+)\s*[?.!]*$/i.exec(userMessage) ||
+      /^\s*how do you say\s+(.+?)\s+in\s+([a-zà-ÿ]+)\s*[?.!]*$/i.exec(userMessage) ||
+      /^\s*(?:traduis|traduit|traduce|übersetze|traduza|traduci|vertaal)\s+(.+?)\s+(?:en|a|al|ins|para|in|naar)\s+([a-zà-ÿ]+)\s*[?.!]*$/i.exec(userMessage);
+    if (translateMatch && !personaRecord) {
+      const target = language.languageFromName(translateMatch[2]);
+      let phrase = translateMatch[1].replace(/^["'“]|["'”]$/g, '').trim();
+      if (/^(that|it|this|ça|eso|das|isso|questo|dat)$/i.test(phrase)) {
+        const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
+        phrase = lastAssistant ? lastAssistant.content : phrase;
+      }
+      if (target) {
+        // DeepL free API first when JJ's key is set; phrasebook fallback.
+        let deeplResult = null;
+        try {
+          deeplResult = await deeplTranslate(phrase, target, {
+            apiKey: config.deepl && config.deepl.apiKey,
+            fetchImpl: options.deps && options.deps.fetchImpl,
+          });
+        } catch (err) {
+          console.warn(`DeepL failed, phrasebook answering: ${err.message}`);
+        }
+        if (deeplResult) {
+          rawReply = deeplResult.text;
+        } else {
+          const done = language.translate(phrase, target);
+          rawReply = done.text
+            ? `${done.text}${done.exact ? '' : ' (best effort from my own phrasebook)'}`
+            : `I don't have "${phrase}" in my own ${language.LANGUAGES[target].name} phrasebook yet — ` +
+              'set DEEPL_API_KEY (free at deepl.com/pro-api) and I will translate anything.';
+        }
+        translateHandled = true;
+      }
+    }
+    // Respond in the detected language for core replies.
+    const local = language.REPLIES[detected.code];
+    let localHandled = false;
+    if (!translateHandled && local && !personaRecord) {
+      if (/^\s*(bonjour|salut|hola|hallo|olá|oi|ciao|hoi|buenos|buongiorno|guten)\b/i.test(userMessage)) { rawReply = local.greeting; localHandled = true; }
+      else if (/^\s*(merci|gracias|danke|obrigado|grazie|bedankt|dank)\b/i.test(userMessage)) { rawReply = local.thanks; localHandled = true; }
+      else if (/^\s*(au revoir|adiós|adios|auf wiedersehen|adeus|arrivederci|tot ziens|bonne nuit|buenas noches|gute nacht|boa noite|buonanotte|goedenacht)\b/i.test(userMessage)) { rawReply = local.goodbye; localHandled = true; }
+      else if (/shadowsnemesis|jeremy/i.test(userMessage) && /qui|quién|wer|quem|chi|wie|créateur|creador|schöpfer|criador|creatore|maker/i.test(userMessage)) { rawReply = local.creator; localHandled = true; }
+    }
     let engineUsed = 'own-brain';
     let researchInfo = null;
     const researchMatch = /^\s*(?:search(?: the internet| online| the web)? for|research|look up|find out(?: about)?)\s+(.+)/i
@@ -173,7 +222,8 @@ function createApp(options = {}) {
       if (Date.now() - pending.at < 10 * 60 * 1000 && YES_FORM.test(userMessage)) {
         confirmedQuery = pending.query;
       } else if (NO_FORM.test(userMessage)) {
-        rawReply = 'No problem — leaving that one alone. What else is on your mind?';
+        rawReply = (language.REPLIES[detected.code] || {}).noProblem ||
+          'No problem — leaving that one alone. What else is on your mind?';
       }
     }
     if (config.research.enabled && !personaRecord && (researchMatch || confirmedQuery)) {
@@ -197,17 +247,30 @@ function createApp(options = {}) {
         console.warn(`Research failed, own brain answering: ${err.message}`);
       }
     }
-    if (!researchInfo && !confirmedQuery && config.research.enabled && config.research.auto &&
+    if (!translateHandled && !localHandled && !researchInfo && !confirmedQuery && config.research.enabled && config.research.auto &&
         !personaRecord && brainUnsure && userMessage.includes('?')) {
       pendingResearch.set(userId, { query: userMessage, at: Date.now() });
-      rawReply = "Honestly? I don't know that one yet, and I'd rather admit it than fake an answer. " +
+      rawReply = (language.REPLIES[detected.code] || {}).unknown ||
+        ("Honestly? I don't know that one yet, and I'd rather admit it than fake an answer. " +
         'Want me to look it up? Say yes and I will research it, cross-check it across sources, ' +
-        'and save what checks out into my brain.';
+        'and save what checks out into my brain.');
       engineUsed = 'own-brain';
+    }
+    if (!translateHandled && !localHandled && detected.code !== 'en' &&
+        config.deepl && config.deepl.apiKey && engineUsed !== 'research') {
+      try {
+        const translated = await deeplTranslate(rawReply, detected.code, {
+          apiKey: config.deepl.apiKey, fromCode: 'en',
+          fetchImpl: options.deps && options.deps.fetchImpl,
+        });
+        if (translated) { rawReply = translated.text; localHandled = true; }
+      } catch (err) {
+        console.warn(`DeepL reply translation failed: ${err.message}`);
+      }
     }
     const qwenStatus = qwen.status();
     if (qwenStatus.enabled && qwenStatus.ready && bool(body.use_qwen, true) &&
-        engineUsed !== 'research' && !pendingResearch.has(userId) && !confirmedQuery) {
+        engineUsed !== 'research' && !pendingResearch.has(userId) && !confirmedQuery && !translateHandled) {
       try {
         const context = brain.contextFor(userMessage, recalledTexts);
         const personaText = personaRecord
@@ -222,7 +285,9 @@ function createApp(options = {}) {
           ? `Use these facts from your memory/database when relevant:\n- ${context.join('\n- ')}`
           : '';
         const qwenReply = await qwen.generate({
-          system: [systemPrompt, personaText, factsText, contextText].filter(Boolean).join('\n'),
+          system: [systemPrompt, personaText, factsText, contextText,
+            detected.code !== 'en' ? `The user is writing in ${detected.name}. Reply in ${detected.name}.` : '']
+            .filter(Boolean).join('\n'),
           history: history.slice(0, -1).slice(-8)
             .map((m) => ({ role: m.role, content: m.content })),
           message: userMessage,
@@ -281,6 +346,7 @@ function createApp(options = {}) {
     }
     return { status: 200, json: {
       response: botReply, engine: engineUsed, mood: mood.label,
+      language: detected.code,
       ...(researchInfo ? { research: {
         verified: researchInfo.verified, confidence: researchInfo.confidence,
         supporting_domains: researchInfo.supporting_domains,

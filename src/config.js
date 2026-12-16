@@ -63,6 +63,10 @@ function loadConfig(env = process.env) {
       timeoutMs: int(env.RESEARCH_TIMEOUT_MS, 12000),
       rapidApiKey: env.RAPIDAPI_KEY || '',
     },
+    deepl: {
+      // DeepL free API key (deepl.com/pro-api); env only, never stored.
+      apiKey: env.DEEPL_API_KEY || '',
+    },
     knowledge: {
       uri: env.KNOWLEDGE_MONGODB_URI || '',
       db: env.KNOWLEDGE_MONGODB_DB || '',

@@ -1004,3 +1004,47 @@ test('unknown question: admits, asks, yes triggers research and saves', async (t
   const yesAfterNo = await post(base, '/chat', { user_id: 'sam', message: 'yes' });
   assert.notEqual(yesAfterNo.json.engine, 'research');
 });
+
+test('language: auto-detect, respond in language, translate on request', async (t) => {
+  const lang = require('../src/language');
+  assert.equal(lang.detectLanguage('Bonjour, comment allez-vous ?').code, 'fr');
+  assert.equal(lang.detectLanguage('Hola, ¿cómo estás?').code, 'es');
+  assert.equal(lang.detectLanguage('Wie geht es dir heute?').code, 'de');
+  assert.equal(lang.detectLanguage('Hello, how are you today?').code, 'en');
+  assert.equal(lang.translate('thank you', 'fr').text, 'merci');
+  assert.equal(lang.translate('merci', 'en').text, 'thank you');
+  assert.equal(lang.isYes('oui'), true);
+  assert.equal(lang.isYes('sí, claro'), true);
+  assert.equal(lang.isNo('non merci'), true);
+
+  const { base } = await startApp(t);
+  const fr = await post(base, '/chat', { user_id: 'jj', message: 'Bonjour, comment allez-vous ?' });
+  assert.equal(fr.json.language, 'fr');
+  assert.match(fr.json.response, /Salut|journée/);
+  const unknownFr = await post(base, '/chat', { user_id: 'jj', message: 'Qui a gagné le championnat Zorblax ?' });
+  assert.match(unknownFr.json.response, /je ne sais pas|Je ne sais|admettre/);
+  const tr = await post(base, '/chat', { user_id: 'jj', message: 'translate thank you to French' });
+  assert.match(tr.json.response, /^merci/i);
+  const tr2 = await post(base, '/chat', { user_id: 'jj', message: 'how do you say good night in Spanish' });
+  assert.match(tr2.json.response, /buenas noches/i);
+  const tr3 = await post(base, '/chat', { user_id: 'jj', message: 'translate that to German' });
+  assert.match(tr3.json.response, /phrasebook|Nacht/i);
+});
+
+test('DeepL free API translates when DEEPL_API_KEY is set', async (t) => {
+  const { deeplTranslate, endpointFor } = require('../src/deepl');
+  assert.equal(endpointFor('abc:fx'), 'https://api-free.deepl.com/v2/translate');
+  assert.equal(endpointFor('abc'), 'https://api.deepl.com/v2/translate');
+  let seen = null;
+  const fakeFetch = async (url, opts) => {
+    seen = { url, auth: opts.headers.Authorization, body: opts.body };
+    return { ok: true, status: 200, json: async () => ({
+      translations: [{ detected_source_language: 'EN', text: 'Le renard brun rapide' }],
+    }) };
+  };
+  const out = await deeplTranslate('the quick brown fox', 'fr', { apiKey: 'test:fx', fetchImpl: fakeFetch });
+  assert.equal(out.text, 'Le renard brun rapide');
+  assert.equal(seen.auth, 'DeepL-Auth-Key test:fx');
+  assert.match(seen.body, /target_lang=FR/);
+  assert.equal(await deeplTranslate('hello', 'fr', { apiKey: '', fetchImpl: fakeFetch }), null);
+});
