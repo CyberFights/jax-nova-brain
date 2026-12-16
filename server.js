@@ -41,6 +41,7 @@ const { researchAndLearn } = require('./src/research');
 const human = require('./src/human');
 const language = require('./src/language');
 const { deeplTranslate } = require('./src/deepl');
+const { createElevenLabs, sanitizeForSpeech } = require('./src/elevenlabs');
 const { describeError, installProcessFailsafe } = require('./src/failsafe');
 const { createStore, SCOPES, personaScope } = require('./src/store');
 const engine = require('./src/engine');
@@ -86,6 +87,8 @@ function createApp(options = {}) {
   const qwen = options.qwen || createQwenEngine(config.qwen, options.deps || {});
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
+  const eleven = options.eleven || createElevenLabs(config.eleven || {},
+    { fetchImpl: options.deps && options.deps.fetchImpl });
   // Questions Jax admitted he doesn't know, awaiting a yes to look up.
   const pendingResearch = new Map(); // userId -> { query, at }
   const YES_FORM = { test: (t) => language.isYes(t) };
@@ -745,6 +748,7 @@ function createApp(options = {}) {
           free_api: Boolean(config.deepl && config.deepl.apiKey &&
             String(config.deepl.apiKey).endsWith(':fx')),
         },
+        elevenlabs: eleven.configured,
         ...brain.stats(),
       });
     }
@@ -758,7 +762,50 @@ function createApp(options = {}) {
           personality_profiles: true, training: true, learning: true,
           streaming: true, brain: brain.name, model: brain.model,
           external_ai: false, qwen_engine: qwen.status(),
+          voice: {
+            elevenlabs: eleven.configured,
+            model: eleven.model,
+            voiceId: eleven.voiceId,
+            sttModel: eleven.sttModel,
+          },
         });
+      }
+      /* ElevenLabs voice — same endpoints as CyberFights/jax-nova */
+      if (method === 'POST' && route === '/api/tts') {
+        if (!eleven.configured) return sendJson(res, 501, { error: 'elevenlabs-not-configured' });
+        const ttsRaw = await readBody(req);
+        let ttsBody = {};
+        try { ttsBody = JSON.parse(ttsRaw.toString('utf8') || '{}'); } catch { /* empty */ }
+        const text = sanitizeForSpeech(ttsBody.text || '').slice(0, 2500);
+        if (!text) return sendJson(res, 400, { error: 'empty text' });
+        try {
+          const audio = await eleven.tts(text, { voiceId: ttsBody.voiceId, model: ttsBody.model });
+          res.setHeader('x-voice-engine', 'elevenlabs');
+          return sendBuffer(res, 200, audio, 'audio/mpeg');
+        } catch (err) {
+          return sendJson(res, 502, { error: err.message });
+        }
+      }
+      if (method === 'GET' && route === '/api/tts/voices') {
+        if (!eleven.configured) return sendJson(res, 200, { voices: [], selected: null });
+        try {
+          return sendJson(res, 200, await eleven.voices());
+        } catch (err) {
+          return sendJson(res, 502, { error: err.message });
+        }
+      }
+      if (method === 'POST' && route === '/api/stt') {
+        if (!eleven.configured) return sendJson(res, 501, { error: 'elevenlabs-not-configured' });
+        const buf = await readBody(req);
+        if (buf.length < 1200) return sendJson(res, 400, { error: 'audio too short' });
+        const type = String(req.headers['content-type'] || 'audio/webm');
+        try {
+          const text = await eleven.stt(buf,
+            type.includes('wav') ? 'speech.wav' : 'speech.webm', type.split(';')[0]);
+          return sendJson(res, 200, { text });
+        } catch (err) {
+          return sendJson(res, 502, { error: err.message });
+        }
       }
       if (method === 'GET' && route === '/v1/models') {
         return sendJson(res, 200, {

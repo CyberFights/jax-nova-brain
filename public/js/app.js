@@ -38,6 +38,38 @@ const listener = new Listener({
 });
 try { new MicMeter(); } catch { /* meter optional */ }
 
+// Same ElevenLabs voice as CyberFights/jax-nova: when the brain server
+// has ELEVENLABS_API_KEY set, switch the Talker to /api/tts. The voice
+// engine file (audio.js) stays untouched; only the instance is wired,
+// with the access-code header its fetch doesn't send on its own.
+async function enableElevenLabsVoice() {
+  try {
+    const health = await (await fetch('/health')).json();
+    if (!health.elevenlabs) return;
+    talker.elevenlabs = true;
+    const originalFetchSpeech = talker.fetchSpeech.bind(talker);
+    talker.fetchSpeech = async (text) => {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {}),
+        },
+        body: JSON.stringify({ text, voiceId: talker.voiceId }),
+      });
+      if (res.status === 401) {
+        document.querySelector('#lock').hidden = false;
+        throw new Error('locked');
+      }
+      if (!res.ok) throw new Error(`tts ${res.status}`);
+      return res.blob();
+    };
+    void originalFetchSpeech;
+    log('voice: ElevenLabs');
+  } catch { /* browser voice stays */ }
+}
+enableElevenLabsVoice();
+
 function setState(s) {
   reactor.setState(s === 'wake' ? 'idle' : s);
   hud.setStateLabel(s);

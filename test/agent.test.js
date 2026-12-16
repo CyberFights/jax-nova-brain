@@ -1091,3 +1091,45 @@ test('DeepL free API translates when DEEPL_API_KEY is set', async (t) => {
   assert.match(ja.json.response, /^\[JA\] thank you$/);
   assert.equal(calls[0].target, 'JA');
 });
+
+test('ElevenLabs TTS/voices/STT endpoints match jax-nova', async (t) => {
+  const { createApp } = require('../server');
+  const { loadConfig } = require('../src/config');
+  const { memoryStore } = require('../src/store');
+  const { createBrain } = require('../src/brain');
+  const seen = [];
+  const fakeFetch = async (url, opts = {}) => {
+    seen.push({ url, key: opts.headers && opts.headers['xi-api-key'] });
+    if (url.endsWith('/voices')) return { ok: true, status: 200, json: async () => ({
+      voices: [{ voice_id: 'v1', name: 'Adam', labels: { accent: 'american' }, preview_url: 'x' }],
+    }) };
+    if (url.includes('/text-to-speech/')) return { ok: true, status: 200,
+      arrayBuffer: async () => Buffer.from('FAKEMP3') };
+    if (url.endsWith('/speech-to-text')) return { ok: true, status: 200,
+      json: async () => ({ text: 'hey jax' }) };
+    throw new Error('unexpected ' + url);
+  };
+  const config = loadConfig({ ELEVENLABS_API_KEY: 'test-el-key' });
+  config.brain.file = null;
+  const brain = createBrain({ file: null });
+  const app = createApp({ config, store: memoryStore(), brain, deps: { fetchImpl: fakeFetch } });
+  await Promise.all([app.store.init(), brain.init()]);
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  t.after(() => app.server.close());
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.elevenlabs, true);
+  const tts = await fetch(base + '/api/tts', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'Hello *flexes* Jeremy' }) });
+  assert.equal(tts.status, 200);
+  assert.equal(tts.headers.get('content-type'), 'audio/mpeg');
+  assert.equal(Buffer.from(await tts.arrayBuffer()).toString(), 'FAKEMP3');
+  const voices = await (await fetch(base + '/api/tts/voices')).json();
+  assert.equal(voices.voices[0].name, 'Adam');
+  assert.equal(voices.selected, 'v1');
+  const stt = await fetch(base + '/api/stt', { method: 'POST',
+    headers: { 'content-type': 'audio/webm' }, body: Buffer.alloc(2000) });
+  assert.equal((await stt.json()).text, 'hey jax');
+  assert.ok(seen.every((s) => s.key === 'test-el-key'));
+});

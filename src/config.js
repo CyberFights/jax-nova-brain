@@ -67,6 +67,13 @@ function loadConfig(env = process.env) {
       // DeepL free API key (deepl.com/pro-api); env only, never stored.
       apiKey: env.DEEPL_API_KEY || '',
     },
+    eleven: {
+      // Same ElevenLabs voice as CyberFights/jax-nova; env only.
+      key: env.ELEVENLABS_API_KEY || env.ELEVEN_LABS_API_KEY || '',
+      voiceId: env.ELEVENLABS_VOICE_ID || '',
+      model: env.ELEVENLABS_MODEL || 'eleven_turbo_v2_5',
+      sttModel: env.ELEVENLABS_STT_MODEL || 'scribe_v2',
+    },
     knowledge: {
       uri: env.KNOWLEDGE_MONGODB_URI || '',
       db: env.KNOWLEDGE_MONGODB_DB || '',
