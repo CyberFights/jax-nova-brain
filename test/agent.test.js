@@ -1176,3 +1176,16 @@ test('recalled questions are never echoed back as answers', async (t) => {
   assert.match(r2.json.response, /Want me to look it up\?/);
   assert.doesNotMatch(r2.json.response, /That help\?/);
 });
+
+test('research ranking prefers on-topic variant over vaccine drift', () => {
+  const { verifyClaims } = require('../src/research');
+  const sources = [
+    { domain: 'cdc.gov', url: 'https://cdc.gov/x', via: 'google-rapidapi',
+      snippet: 'The most recent COVID variant being tracked is the NB.1.8.1 variant, a descendant of Omicron.',
+      pageText: '' },
+    { domain: 'example.com', url: 'https://example.com/y', via: 'duckduckgo',
+      snippet: '', pageText: 'The most recent version of the COVID vaccine is the updated 2025-26 vaccine for everyone.' },
+  ];
+  const { candidates } = verifyClaims("what's the most recent Covid varient", sources);
+  assert.match(candidates[0].text, /NB\.1\.8\.1 variant/);
+});

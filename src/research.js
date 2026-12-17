@@ -119,22 +119,37 @@ async function searchWikipedia(fetchImpl, query, timeoutMs) {
 }
 
 /* ---------------- verification ---------------- */
+const TYPO_FIXES = { varient: 'variant', varients: 'variants', recieve: 'receive', occurr: 'occur' };
 function candidateSentences(query, sources) {
-  const qWords = new Set(words(query));
+  const qWords = new Set(words(query).map((w) => TYPO_FIXES[w] || w));
+  // Distinctive terms carry the topic (covid, variant, song, 2001);
+  // generic framing words (most, recent, popular) do not. A candidate
+  // missing every distinctive term is off-topic drift (vaccine page
+  // answering a variant question).
+  const generic = new Set(['most', 'recent', 'popular', 'latest', 'current', 'best', 'first', 'version']);
+  const distinctive = [...qWords].filter((w) => !generic.has(w));
   const candidates = [];
   for (const source of sources) {
-    const text = `${source.snippet || ''}. ${source.pageText || ''}`;
-    for (const raw of text.split(/(?<=[.!?])\s+/)) {
+    const parts = [
+      { text: source.snippet || '', fromSnippet: true },
+      { text: source.pageText || '', fromSnippet: false },
+    ];
+    for (const part of parts) {
+    for (const raw of part.text.split(/(?<=[.!?])\s+/)) {
       const sentence = raw.trim();
       if (sentence.length < 40 || sentence.length > 320) continue;
       const sWords = new Set(words(sentence));
       let overlap = 0;
       for (const w of qWords) if (sWords.has(w)) overlap += 1;
       if (overlap < Math.min(2, qWords.size)) continue;
+      if (distinctive.length && !distinctive.some((w) => sWords.has(w))) continue;
       candidates.push({
         text: sentence, domain: source.domain, url: source.url, via: source.via,
         overlap, numbers: numbersIn(sentence), wordSet: sWords,
+        fromSnippet: part.fromSnippet,
+        distinctiveHits: distinctive.filter((w) => sWords.has(w)).length,
       });
+    }
     }
   }
   return candidates;
@@ -160,7 +175,8 @@ function verifyClaims(query, sources) {
     // Google (RapidAPI) is the primary source when JJ's key is set:
     // its candidates outrank keyless-provider page text (Wikipedia
     // snippets were winning on overlap alone).
-    c.score = c.support * 10 + c.overlap + (c.via === 'google-rapidapi' ? 6 : 0);
+    c.score = c.support * 10 + c.overlap * 2 + (c.distinctiveHits || 0) * 4 +
+      (c.via === 'google-rapidapi' ? 6 : 0) + (c.fromSnippet ? 3 : 0);
   }
   candidates.sort((a, b) => b.score - a.score);
   const verified = [];
