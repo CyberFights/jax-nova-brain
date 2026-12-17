@@ -132,7 +132,7 @@ function candidateSentences(query, sources) {
       for (const w of qWords) if (sWords.has(w)) overlap += 1;
       if (overlap < Math.min(2, qWords.size)) continue;
       candidates.push({
-        text: sentence, domain: source.domain, url: source.url,
+        text: sentence, domain: source.domain, url: source.url, via: source.via,
         overlap, numbers: numbersIn(sentence), wordSet: sWords,
       });
     }
@@ -157,7 +157,10 @@ function verifyClaims(query, sources) {
     }
     c.support = supporters.size;
     c.supporters = [...supporters];
-    c.score = c.support * 10 + c.overlap;
+    // Google (RapidAPI) is the primary source when JJ's key is set:
+    // its candidates outrank keyless-provider page text (Wikipedia
+    // snippets were winning on overlap alone).
+    c.score = c.support * 10 + c.overlap + (c.via === 'google-rapidapi' ? 6 : 0);
   }
   candidates.sort((a, b) => b.score - a.score);
   const verified = [];

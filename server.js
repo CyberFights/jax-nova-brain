@@ -380,6 +380,7 @@ function createApp(options = {}) {
         verified: researchInfo.verified, confidence: researchInfo.confidence,
         supporting_domains: researchInfo.supporting_domains,
         sources: researchInfo.sources, saved_to_brain: researchInfo.saved_to_brain,
+          provider_errors: researchInfo.provider_errors || [],
       } } : {}),
     } };
   }
@@ -749,6 +750,7 @@ function createApp(options = {}) {
             String(config.deepl.apiKey).endsWith(':fx')),
         },
         elevenlabs: eleven.configured,
+        google_search: Boolean(config.research && config.research.rapidApiKey),
         ...brain.stats(),
       });
     }
@@ -764,6 +766,7 @@ function createApp(options = {}) {
           external_ai: false, qwen_engine: qwen.status(),
           voice: {
             elevenlabs: eleven.configured,
+        google_search: Boolean(config.research && config.research.rapidApiKey),
             model: eleven.model,
             voiceId: eleven.voiceId,
             sttModel: eleven.sttModel,
