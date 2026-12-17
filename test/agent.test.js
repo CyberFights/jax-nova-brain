@@ -1165,3 +1165,14 @@ test('unknown question without "?" (Discord style) still asks to look up', async
   assert.match(r.json.response, /don't know that one yet/);
   assert.match(r.json.response, /Want me to look it up\?/);
 });
+
+test('recalled questions are never echoed back as answers', async (t) => {
+  const { base } = await startApp(t);
+  await post(base, '/chat', { user_id: 'jj', message: 'Jax what was the most popular song in 1999' });
+  const r1 = await post(base, '/chat', { user_id: 'jj', message: 'Jax what was the most popular song in 1989' });
+  assert.match(r1.json.response, /Want me to look it up\?/);
+  assert.doesNotMatch(r1.json.response, /popular song in 1999/);
+  const r2 = await post(base, '/chat', { user_id: 'jj', message: 'Jax what was the most popular song in 1989?' });
+  assert.match(r2.json.response, /Want me to look it up\?/);
+  assert.doesNotMatch(r2.json.response, /That help\?/);
+});

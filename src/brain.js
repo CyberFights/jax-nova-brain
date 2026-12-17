@@ -347,12 +347,20 @@ function createBrain(options = {}) {
       // question from memory and "answer" with it.
       if (/\?\s*$/.test(entry.text.trim())) continue;
       if (entry.text.trim().toLowerCase() === String(query).trim().toLowerCase()) continue;
+      // Recalled conversation lines that are themselves questions
+      // (with or without "?") are never answers — in Discord he was
+      // echoing the user's earlier "what was the most popular song
+      // in 1999" back as if it were knowledge.
+      if (entry.source === 'memory' &&
+          /^\s*(?:(?:hey\s+)?jax(?:\s+nova)?[,!:\s]+)?(what|who|where|when|why|how|can|could|do|does|did|is|are|will|would|should)\b/i
+            .test(entry.text.trim())) continue;
       const entryWords = contentWords(entry.text);
       if (!entryWords.length) continue;
       const entrySet = new Set(entryWords);
       let overlap = 0;
       for (const w of queryWords) if (entrySet.has(w)) overlap++;
       if (!overlap) continue;
+      if (entry.source === 'memory' && overlap / entrySet.size > 0.85) continue;
       // Trained/built-in knowledge outranks raw conversation recall.
       const weight = entry.source === 'memory' ? 0.5 : 1;
       const score = (overlap / Math.sqrt(entryWords.length)) * weight;
