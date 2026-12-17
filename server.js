@@ -263,7 +263,7 @@ function createApp(options = {}) {
     }
     if (!translateHandled && !localHandled && !researchInfo && !confirmedQuery && config.research.enabled && config.research.auto &&
         !personaRecord && brainUnsure &&
-        /[?？؟]|^\s*(qui|quién|quien|wer|quem|chi|wie|comment|pourquoi|cómo|por qué|warum|perché|hoe|waarom|кто|что|где|когда|почему|как)\b/i.test(userMessage)) {
+        /[?？؟]|^\s*(?:(?:hey\s+)?jax(?:\s+nova)?[,!:\s]+)?(what|who|where|when|why|how|can|could|do|does|did|is|are|will|would|should|qui|quién|quien|wer|quem|chi|wie|comment|pourquoi|cómo|por qué|warum|perché|hoe|waarom|кто|что|где|когда|почему|как)\b/i.test(userMessage)) {
       pendingResearch.set(userId, { query: userMessage, at: Date.now() });
       const localizedUnknown = (language.REPLIES[detected.code] || {}).unknown;
       rawReply = localizedUnknown ||
@@ -799,9 +799,16 @@ function createApp(options = {}) {
         const buf = await readBody(req);
         if (buf.length < 1200) return sendJson(res, 400, { error: 'audio too short' });
         const type = String(req.headers['content-type'] || 'audio/webm');
+        // Filename extension must match the actual container: Safari /
+        // iPhone MediaRecorder produces audio/mp4, and sending that as
+        // speech.webm can make Scribe reject the clip.
+        const ext = type.includes('wav') ? 'wav'
+          : type.includes('mp4') || type.includes('m4a') ? 'm4a'
+          : type.includes('ogg') ? 'ogg'
+          : type.includes('mpeg') || type.includes('mp3') ? 'mp3'
+          : 'webm';
         try {
-          const text = await eleven.stt(buf,
-            type.includes('wav') ? 'speech.wav' : 'speech.webm', type.split(';')[0]);
+          const text = await eleven.stt(buf, `speech.${ext}`, type.split(';')[0]);
           return sendJson(res, 200, { text });
         } catch (err) {
           return sendJson(res, 502, { error: err.message });

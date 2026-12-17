@@ -673,6 +673,12 @@ test('holographic interface assets serve and voice engine is original', async (t
   assert.match(app, /const unlocked = await refreshStats\(\);/);
   assert.match(app, /if \(unlocked\)/);
   assert.match(app, /panelError/);
+  // ElevenLabs wiring: voice picker lists EL voices, Safari mic falls
+  // back to Scribe push-to-talk with the access-code header.
+  assert.match(app, /optgroup label="ElevenLabs"/);
+  assert.match(app, /pushToTalkScribe/);
+  assert.match(app, /fetch\('\/api\/stt'/);
+  assert.match(app, /jax\.voiceEngine/);
   const audio = await (await fetch(base + '/js/audio.js')).text();
   assert.match(audio, /class Talker/);
   assert.match(audio, /class Listener/);
@@ -862,6 +868,17 @@ test('mongo memory uses Wrestle-ai paths and reads its documents', async () => {
   );
   await store.saveProfile('jj', 'Marcus Steel', { profile: 'champion', memories: [] });
   assert.ok(collections.get('memory_r_jj_profiles').has('marcus steel'));
+  // Deletes must stick in Mongo: saveUser only upserts what survives,
+  // so cleared scopes / deleted profiles need explicit removal or
+  // they resurrect on the next read.
+  assert.equal(await store.deleteProfile('jj', 'Marcus Steel'), true);
+  assert.equal(collections.get('memory_r_jj_profiles').has('marcus steel'), false);
+  assert.deepEqual(await store.listProfiles('jj'), []);
+  await store.clearScope('jj', 'battle');
+  assert.deepEqual(await store.getLastMessages('jj', 10, 'battle'), []);
+  await store.clearScope('jj', 'chat');
+  assert.deepEqual(await store.getLastMessages('jj', 10, 'chat'), []);
+  assert.equal(await store.getFacts('jj', 'chat'), '');
   const { dbNameFromUrl } = require('../src/mongo');
   assert.equal(dbNameFromUrl('mongodb://host:27017/wrestling_bot'), 'wrestling_bot');
   assert.equal(dbNameFromUrl('mongodb://host:27017'), '');
@@ -1099,7 +1116,9 @@ test('ElevenLabs TTS/voices/STT endpoints match jax-nova', async (t) => {
   const { createBrain } = require('../src/brain');
   const seen = [];
   const fakeFetch = async (url, opts = {}) => {
-    seen.push({ url, key: opts.headers && opts.headers['xi-api-key'] });
+    seen.push({ url, key: opts.headers && opts.headers['xi-api-key'],
+      file: opts.body && typeof opts.body.get === 'function'
+        ? opts.body.get('file')?.name : null });
     if (url.endsWith('/voices')) return { ok: true, status: 200, json: async () => ({
       voices: [{ voice_id: 'v1', name: 'Adam', labels: { accent: 'american' }, preview_url: 'x' }],
     }) };
@@ -1131,5 +1150,18 @@ test('ElevenLabs TTS/voices/STT endpoints match jax-nova', async (t) => {
   const stt = await fetch(base + '/api/stt', { method: 'POST',
     headers: { 'content-type': 'audio/webm' }, body: Buffer.alloc(2000) });
   assert.equal((await stt.json()).text, 'hey jax');
+  // Safari/iPhone records audio/mp4 — filename must say .m4a, not .webm.
+  const sttMp4 = await fetch(base + '/api/stt', { method: 'POST',
+    headers: { 'content-type': 'audio/mp4' }, body: Buffer.alloc(2000) });
+  assert.equal((await sttMp4.json()).text, 'hey jax');
+  const sttFiles = seen.filter((s) => s.url.endsWith('/speech-to-text')).map((s) => s.file);
+  assert.deepEqual(sttFiles, ['speech.webm', 'speech.m4a']);
   assert.ok(seen.every((s) => s.key === 'test-el-key'));
+});
+
+test('unknown question without "?" (Discord style) still asks to look up', async (t) => {
+  const { base } = await startApp(t);
+  const r = await post(base, '/chat', { user_id: 'jj', message: 'Jax what was the most popular song in 1999' });
+  assert.match(r.json.response, /don't know that one yet/);
+  assert.match(r.json.response, /Want me to look it up\?/);
 });

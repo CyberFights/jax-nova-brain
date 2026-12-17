@@ -83,7 +83,12 @@ function withBehaviour(backend) {
       return mutate(userId, (user) => { scopeOf(user, scope).positioning = positioning; });
     },
     async clearScope(userId, scope) {
-      return mutate(userId, (user) => { delete user.scopes[scope]; return true; });
+      const cleared = await mutate(userId, (user) => { delete user.scopes[scope]; return true; });
+      // Mongo backend: saveUser only upserts surviving scopes, so the
+      // cleared scope's documents must be removed explicitly or the
+      // next read resurrects them.
+      if (backend.clearScope) await backend.clearScope(userId, scope);
+      return cleared;
     },
     async clearUser(userId) {
       return backend.deleteUser(userId);
@@ -183,13 +188,20 @@ function withBehaviour(backend) {
       });
     },
     async deleteProfile(userId, personName) {
-      return mutate(userId, (user) => {
+      const deleted = await mutate(userId, (user) => {
         const key = personKey(personName);
         if (!user.profiles[key]) return false;
         delete user.profiles[key];
         delete user.scopes[personaScope(personName)];
         return true;
       });
+      // Mongo backend: saveUser only upserts surviving profiles, so
+      // the deleted profile document must go explicitly or it
+      // resurrects on the next read.
+      if (deleted && backend.deleteProfile) {
+        await backend.deleteProfile(userId, personKey(personName));
+      }
+      return deleted;
     },
     async restoreProfile(userId, personName) {
       return mutate(userId, (user) => {
@@ -467,6 +479,25 @@ function mongoBackend(uri, dbName, connectMongo) {
           { upsert: true },
         );
       }
+    },
+    async clearScope(userId, scope) {
+      const id = String(userId);
+      if (!['chat', 'battle', 'ugcw'].includes(scope)) return; // persona scopes live in jax_state, already rewritten
+      await db.collection(chatFolderNameForUser(id, scope)).deleteOne({ _id: id });
+      if (scope === 'chat') {
+        // Keep the facts doc: it carries chat_personality + jax_state
+        // (characters, default personality, mood, migration marker),
+        // which clearing chat history must not wipe.
+        await db.collection(factsFolderNameForUser(id, scope)).updateOne(
+          { _id: id },
+          { $set: { character_facts: '', ring_positioning: null, updated_at: new Date() } },
+        );
+      } else {
+        await db.collection(factsFolderNameForUser(id, scope)).deleteOne({ _id: id });
+      }
+    },
+    async deleteProfile(userId, key) {
+      await db.collection(profilesFolderNameForUser(String(userId))).deleteOne({ _id: key });
     },
     async deleteUser(userId) {
       const id = String(userId);

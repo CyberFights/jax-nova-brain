@@ -42,33 +42,125 @@ try { new MicMeter(); } catch { /* meter optional */ }
 // has ELEVENLABS_API_KEY set, switch the Talker to /api/tts. The voice
 // engine file (audio.js) stays untouched; only the instance is wired,
 // with the access-code header its fetch doesn't send on its own.
+let elevenAvailable = false;
+let elVoices = [];
+let elSelectedVoice = localStorage.getItem('jax.elVoiceId') || null;
 async function enableElevenLabsVoice() {
   try {
     const health = await (await fetch('/health')).json();
     if (!health.elevenlabs) return;
-    talker.elevenlabs = true;
-    const originalFetchSpeech = talker.fetchSpeech.bind(talker);
-    talker.fetchSpeech = async (text) => {
-      const res = await fetch('/api/tts', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {}),
-        },
-        body: JSON.stringify({ text, voiceId: talker.voiceId }),
+    elevenAvailable = true;
+    if (localStorage.getItem('jax.voiceEngine') !== 'browser') {
+      talker.elevenlabs = true;
+      if (elSelectedVoice) talker.voiceId = elSelectedVoice;
+    }
+    if (!talker._elWired) {
+      talker._elWired = true;
+      talker.fetchSpeech = async (text) => {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {}),
+          },
+          body: JSON.stringify({ text, voiceId: talker.voiceId }),
+        });
+        if (res.status === 401) {
+          document.querySelector('#lock').hidden = false;
+          throw new Error('locked');
+        }
+        if (!res.ok) throw new Error(`tts ${res.status}`);
+        return res.blob();
+      };
+      // audio.js permanently drops to browser voice after one failed
+      // chunk (locked, quota blip, network). Retry ElevenLabs on the
+      // next reply instead of staying on browser voice until reload.
+      const originalSpeak = talker.speak.bind(talker);
+      talker.speak = (text) => {
+        if (elevenAvailable && localStorage.getItem('jax.voiceEngine') !== 'browser') {
+          talker.elevenlabs = true;
+        }
+        return originalSpeak(text);
+      };
+    }
+    // Voice list for the settings picker. Needs the access code, so
+    // this is re-run after unlock; before that it just stays empty.
+    try {
+      const res = await fetch('/api/tts/voices', {
+        headers: state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {},
       });
-      if (res.status === 401) {
-        document.querySelector('#lock').hidden = false;
-        throw new Error('locked');
+      if (res.ok) {
+        const data = await res.json();
+        elVoices = data.voices || [];
+        if (!elSelectedVoice && data.selected) elSelectedVoice = data.selected;
+        if (talker.elevenlabs && !talker.voiceId) talker.voiceId = elSelectedVoice;
       }
-      if (!res.ok) throw new Error(`tts ${res.status}`);
-      return res.blob();
-    };
-    void originalFetchSpeech;
+    } catch { /* picker retries after unlock */ }
+    try { fillVoices(); } catch { /* picker not built yet on first load */ }
     log('voice: ElevenLabs');
   } catch { /* browser voice stays */ }
 }
 enableElevenLabsVoice();
+
+// Push-to-talk via ElevenLabs Scribe for browsers with no
+// SpeechRecognition (Safari/iPhone): the /api/stt endpoint existed but
+// nothing in the HUD called it, and audio.js's transcribeClip sends no
+// access-code header, so it would 401 behind the lock anyway. Record
+// here (audio.js untouched) and post with the Bearer header.
+let scribeRecording = false;
+async function pushToTalkScribe() {
+  if (scribeRecording) return;
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    log('voice in: recording unavailable in this browser');
+    return;
+  }
+  scribeRecording = true;
+  try {
+    setState('listening');
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '';
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks = [];
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const stopped = new Promise((r) => (rec.onstop = r));
+    rec.start(250);
+    log('voice in: recording 6s (Scribe)…');
+    await new Promise((r) => setTimeout(r, 6000));
+    rec.stop();
+    await stopped;
+    stream.getTracks().forEach((t) => t.stop());
+    const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+    if (blob.size < 1200) { log('voice in: clip too short'); return; }
+    const res = await fetch('/api/stt', {
+      method: 'POST',
+      headers: {
+        'content-type': blob.type || 'audio/webm',
+        ...(state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {}),
+      },
+      body: blob,
+    });
+    if (res.status === 401) { $('#lock').hidden = false; throw new Error('locked'); }
+    if (!res.ok) throw new Error(`stt ${res.status}`);
+    const text = ((await res.json()).text || '').trim();
+    if (text) sendChat(text);
+    else log('voice in: nothing heard');
+  } catch (err) {
+    log(`voice in failed: ${err.message}`);
+  } finally {
+    scribeRecording = false;
+    setState(state.wake ? 'wake' : 'idle');
+  }
+}
+function startListening() {
+  if ((!listener.supported || listener.fatal) && elevenAvailable) {
+    pushToTalkScribe();
+    return;
+  }
+  listener.start();
+  setState('listening');
+}
 
 function setState(s) {
   reactor.setState(s === 'wake' ? 'idle' : s);
@@ -311,10 +403,9 @@ $('#quickActions').addEventListener('click', (e) => {
 });
 $('#reactorWrap').addEventListener('click', () => {
   if (talker.playing) { talker.stopRequested = true; talker.generation += 1; }
-  listener.start();
-  setState('listening');
+  startListening();
 });
-$('#micBtn').onclick = () => { listener.start(); setState('listening'); };
+$('#micBtn').onclick = () => startListening();
 
 /* ---- dock + drawer (original controls) ---- */
 $('#themeSwatches').addEventListener('click', (e) => {
@@ -362,13 +453,40 @@ for (const [id, fn] of [
 }
 const voiceSelect = $('#setVoice');
 function fillVoices() {
-  const voices = (window.speechSynthesis?.getVoices() || []).filter((v) => /^en/i.test(v.lang));
-  voiceSelect.innerHTML = voices.map((v) => `<option>${esc(v.name)}</option>`).join('') || '<option>browser default</option>';
-  if (talker.browserVoice) voiceSelect.value = talker.browserVoice.name;
+  // ElevenLabs voices first (when the key is set), then browser voices.
+  // Picking a browser voice used to silently do nothing while
+  // ElevenLabs was speaking; now the choice actually switches engine.
+  const browser = (window.speechSynthesis?.getVoices() || []).filter((v) => /^en/i.test(v.lang));
+  const elOpts = elVoices.map((v) =>
+    `<option value="el:${esc(v.id)}">${esc(v.name)}${v.labels?.accent ? ` · ${esc(v.labels.accent)}` : ''}</option>`).join('');
+  const localOpts = browser.map((v) =>
+    `<option value="local:${esc(v.name)}">${esc(v.name)}</option>`).join('');
+  voiceSelect.innerHTML =
+    (elOpts ? `<optgroup label="ElevenLabs">${elOpts}</optgroup>` : '') +
+    (localOpts ? `<optgroup label="Browser">${localOpts}</optgroup>` : '') ||
+    '<option value="local:">browser default</option>';
+  voiceSelect.value = talker.elevenlabs && (talker.voiceId || elSelectedVoice)
+    ? `el:${talker.voiceId || elSelectedVoice}`
+    : `local:${talker.browserVoice?.name || ''}`;
 }
 fillVoices();
 window.speechSynthesis?.addEventListener?.('voiceschanged', fillVoices);
-voiceSelect.onchange = () => talker.setVoiceName(voiceSelect.value);
+voiceSelect.onchange = () => {
+  const value = voiceSelect.value;
+  if (value.startsWith('el:')) {
+    talker.voiceId = value.slice(3);
+    elSelectedVoice = talker.voiceId;
+    talker.elevenlabs = true;
+    localStorage.setItem('jax.elVoiceId', talker.voiceId);
+    localStorage.setItem('jax.voiceEngine', 'elevenlabs');
+    log('voice: ElevenLabs');
+  } else {
+    talker.elevenlabs = false;
+    localStorage.setItem('jax.voiceEngine', 'browser');
+    talker.setVoiceName(value.slice('local:'.length));
+    log('voice: browser');
+  }
+};
 
 /* ---- lock (AGENT_API_KEY) ---- */
 $('#lockForm').onsubmit = async (e) => {
@@ -382,6 +500,7 @@ $('#lockForm').onsubmit = async (e) => {
     $('#lock').hidden = true;
     $('#lockError').textContent = '';
     $('#chipUser span').textContent = state.user;
+    enableElevenLabsVoice(); // voice list needs the access code
   } else {
     $('#lock').hidden = false;
     $('#lockError').textContent = 'That code was rejected — it must match AGENT_API_KEY exactly.';

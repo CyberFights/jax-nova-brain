@@ -103,6 +103,21 @@ the first seven languages. `GET /health` reports
 `deepl: {configured, free_api}` so you can verify the key registered
 without exposing it.
 
+### Voice (ElevenLabs, same as jax-nova)
+
+Set `ELEVENLABS_API_KEY` (same key as the jax-nova voice assistant)
+and the HUD speaks with ElevenLabs instead of the browser voice;
+without it, browser speech synthesis is used. Optional:
+`ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` (default
+`eleven_turbo_v2_5`), `ELEVENLABS_STT_MODEL` (default `scribe_v2`).
+Endpoints match jax-nova: `POST /api/tts` `{text, voiceId}` → MP3,
+`GET /api/tts/voices`, `POST /api/stt` (raw audio body) → `{text}`.
+All three sit behind `AGENT_API_KEY` like the rest of the API.
+`GET /health` reports `elevenlabs: true/false`. The settings voice
+picker lists ElevenLabs voices above browser voices and the choice
+sticks; on Safari/iPhone (no SpeechRecognition) the mic button
+records a 6-second clip and transcribes it via Scribe instead.
+
 ### Battle
 
 ```bash
