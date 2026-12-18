@@ -37,7 +37,7 @@ const { generateImage, extractCharacter, extractPalette, decodePng } = require('
 const { createPhotoEngine } = require('./src/photo');
 const { DatasetLibrary } = require('./src/dataset');
 const { TEXT_DATASETS, IMAGE_DATASETS, trainTextDataset, fetchImageDataset } = require('./src/datasets-registry');
-const { researchAndLearn } = require('./src/research');
+const { researchAndLearn, trainFromInternet } = require('./src/research');
 const human = require('./src/human');
 const language = require('./src/language');
 const { deeplTranslate } = require('./src/deepl');
@@ -978,6 +978,16 @@ function createApp(options = {}) {
           reserved_for_research: result.reserved_for_research,
           brain: brain.stats(),
         });
+      }
+      if (method === 'POST' && route === '/train/internet') {
+        const query = asString(body.query || body.topic);
+        if (!query) return sendJson(res, 400, { error: 'Give a topic: {query: "professional wrestling history"}' });
+        const result = await trainFromInternet(brain, query, {
+          pages: Math.min(parseNumber(body.pages, 6), 10),
+          rapidApiKey: config.research.rapidApiKey,
+          timeoutMs: config.research.timeoutMs,
+        });
+        return sendJson(res, 200, { ...result, brain: brain.stats() });
       }
       if (method === 'POST' && route === '/dataset/fetch_rows') {
         const result = await fetchImageDataset(dataset, asString(body.name), {

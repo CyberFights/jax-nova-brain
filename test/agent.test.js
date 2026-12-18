@@ -1260,3 +1260,26 @@ test('research ranking prefers on-topic variant over vaccine drift', () => {
   const { candidates } = verifyClaims("what's the most recent Covid varient", sources);
   assert.match(candidates[0].text, /NB\.1\.8\.1 variant/);
 });
+
+test('internet training uses Google first and trains on fetched pages', async () => {
+  const { trainFromInternet } = require('../src/research');
+  const { createBrain } = require('../src/brain');
+  const brain = createBrain({ file: null });
+  const calls = [];
+  const fakeFetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('google-search74')) {
+      return { ok: true, json: async () => ({ results: [
+        { title: 'Wrestling history', url: 'https://example.com/wrestling',
+          description: 'Professional wrestling developed from carnival catch wrestling in the late nineteenth century.' },
+      ] }) };
+    }
+    return { ok: true, text: async () => '<html><body><p>Championship belts became central prizes in professional wrestling during the twentieth century.</p></body></html>' };
+  };
+  const result = await trainFromInternet(brain, 'professional wrestling history',
+    { fetchImpl: fakeFetch, rapidApiKey: 'test-key', pages: 3 });
+  assert.equal(result.via, 'google-rapidapi');
+  assert.ok(calls[0].includes('google-search74'));
+  assert.ok(result.added >= 2);
+  assert.ok(brain.stats().learned_knowledge >= 2);
+});

@@ -289,4 +289,58 @@ async function researchAndLearn(brain, query, options = {}) {
   return { ...result, saved_to_brain: saved };
 }
 
-module.exports = { research, researchAndLearn, verifyClaims, isPublicUrl };
+/**
+ * Internet training, Google-first: search (RapidAPI Google when JJ's
+ * key is set, keyless providers otherwise), fetch the top pages,
+ * extract clean sentences, and train the brain on them in one batch.
+ * This mimics the gather -> filter -> train shape of large-model
+ * pre-training at the scale his own brain can absorb.
+ */
+async function trainFromInternet(brain, query, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs || 12000;
+  const pages = Math.min(Math.max(1, options.pages || 6), 10);
+  const rapidApiKey = options.rapidApiKey || process.env.RAPIDAPI_KEY || '';
+  let hits = [];
+  let via = 'google-rapidapi';
+  if (rapidApiKey) {
+    hits = await searchRapidApiGoogle(fetchImpl, query, timeoutMs, rapidApiKey);
+  }
+  if (!hits.length) {
+    via = 'keyless-search';
+    const settled = await Promise.allSettled([
+      searchDuckDuckGo(fetchImpl, query, timeoutMs),
+      searchBing(fetchImpl, query, timeoutMs),
+    ]);
+    hits = settled.flatMap((s) => (s.status === 'fulfilled' ? s.value : []));
+  }
+  const seen = new Set();
+  const chosen = hits.filter((h) => {
+    const d = domainOf(h.url);
+    if (!d || seen.has(h.url)) return false;
+    seen.add(h.url);
+    return true;
+  }).slice(0, pages);
+  const sentences = [];
+  const sources = [];
+  for (const hit of chosen) {
+    let text = hit.snippet || '';
+    try {
+      text += `. ${stripTags(await fetchText(fetchImpl, hit.url, timeoutMs)).slice(0, 30000)}`;
+    } catch { /* snippet still trains */ }
+    const clean = text.split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 40 && s.length <= 320 && /[a-z]{3,}/i.test(s));
+    if (clean.length) sources.push({ title: hit.title, url: hit.url, domain: domainOf(hit.url), sentences: clean.length });
+    sentences.push(...clean);
+  }
+  const unique = [...new Set(sentences)];
+  const result = brain.trainMany(unique, 'internet:google');
+  return {
+    query, via, pages_read: sources.length, sentences: unique.length,
+    added: result.added, knowledge_cap_reached: result.knowledge_cap_reached,
+    sources,
+  };
+}
+
+module.exports = { research, researchAndLearn, verifyClaims, isPublicUrl, trainFromInternet };

@@ -364,6 +364,16 @@ $('#aiTrainDatasetBtn').onclick = async () => {
     refreshStats();
   } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
 };
+$('#aiInternetBtn').onclick = async () => {
+  const query = $('#aiInternet').value.trim();
+  if (!query) return;
+  try {
+    const data = await apiJson('/train/internet', { query, pages: 6 });
+    displayCard('Internet training', `<p>Learned ${data.added} new sentences on “${esc(query)}” ` +
+      `from ${data.pages_read} pages via ${esc(data.via)}.</p>`);
+    refreshStats();
+  } catch (e) { displayCard('Internet training', `<p>${esc(e.message)}</p>`); }
+};
 $('#aiTrainDbBtn').onclick = async () => {
   try {
     const data = await apiJson('/train/from_database', {});
