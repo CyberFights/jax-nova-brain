@@ -252,7 +252,7 @@ function createBrain(options = {}) {
     if (Array.isArray(saved.learnedKnowledge)) {
       const known = new Set(state.learnedKnowledge.map((k) => k.text));
       for (const entry of saved.learnedKnowledge) {
-        if (state.learnedKnowledge.length >= 5000) break;
+        if (state.learnedKnowledge.length >= 50000) break;
         if (entry && entry.text && !known.has(entry.text)) {
           known.add(entry.text);
           state.learnedKnowledge.push(entry);
@@ -337,11 +337,40 @@ function createBrain(options = {}) {
     ];
   }
 
+  // Inverted index (word -> learned-entry indices) so retrieval at
+  // 50,000 learned sentences only scores entries sharing a query
+  // word instead of scanning the whole brain on every message.
+  let knowledgeIndex = null;
+  let indexedCount = -1;
+  function learnedCandidates(queryWords) {
+    if (!knowledgeIndex || indexedCount !== state.learnedKnowledge.length) {
+      knowledgeIndex = new Map();
+      state.learnedKnowledge.forEach((entry, i) => {
+        for (const w of new Set(contentWords(entry.text))) {
+          if (!knowledgeIndex.has(w)) knowledgeIndex.set(w, []);
+          knowledgeIndex.get(w).push(i);
+        }
+      });
+      indexedCount = state.learnedKnowledge.length;
+    }
+    const ids = new Set();
+    for (const w of queryWords) {
+      for (const i of knowledgeIndex.get(w) || []) ids.add(i);
+    }
+    return [...ids].map((i) => state.learnedKnowledge[i]);
+  }
+
   function retrieve(query, extra = [], limit = 3) {
     const queryWords = new Set(contentWords(query));
     if (!queryWords.size) return [];
     const scored = [];
-    for (const entry of allKnowledge(extra)) {
+    const pool = [
+      ...KNOWLEDGE.map((text) => ({ text, source: 'built-in' })),
+      ...learnedCandidates(queryWords),
+      ...state.externalKnowledge,
+      ...extra,
+    ];
+    for (const entry of pool) {
       // A recalled question is never an answer — without this, asking
       // the same question twice could retrieve your own earlier
       // question from memory and "answer" with it.
@@ -371,25 +400,25 @@ function createBrain(options = {}) {
   }
 
   /* ---- training ---- */
-  const KNOWLEDGE_CAP = 5000;
-  // Generic public datasets may not fill the whole cap: 2,000 slots stay
+  const KNOWLEDGE_CAP = 50000;
+  // Generic public datasets may not fill the whole cap: 20,000 slots stay
   // reserved for JJ's own MCF database, manual training, and research,
   // so one 500-row OASST2/UltraChat/Dolly click can't lock his own
   // data out (the only undo used to be wiping ALL learned knowledge).
-  const GENERIC_DATASET_CAP = 3000;
+  const GENERIC_DATASET_CAP = 30000;
   // Google internet training counts as generic bulk too: without this
-  // it could fill all 5,000 slots and lock out MCF/research saves.
+  // it could fill all 50,000 slots and lock out MCF/research saves.
   const GENERIC_SOURCES = new Set(['dataset:oasst2', 'dataset:ultrachat', 'dataset:dolly', 'internet:google']);
   // His own MCF database gets the same protection in reverse: bulk
-  // training from it stops at 2,500 of its own sentences and may not
-  // push total learned knowledge past 4,500, so the last 500 slots
+  // training from it stops at 25,000 of its own sentences and may not
+  // push total learned knowledge past 45,000, so the last 5,000 slots
   // always stay open for verified research and manual training.
   // Without this, one "train from my database" click after the pull
   // starts working could fill the cap, and research would then claim
   // "saved to my brain" while train() silently added nothing.
   const MCF_SOURCE = 'dataset:mcf';
-  const MCF_SOURCE_CAP = 2500;
-  const BULK_TOTAL_CAP = 4500;
+  const MCF_SOURCE_CAP = 25000;
+  const BULK_TOTAL_CAP = 45000;
   function train(text, source = 'document') {
     return trainMany([text], source);
   }

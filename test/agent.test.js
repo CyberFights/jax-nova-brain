@@ -871,30 +871,30 @@ test('generic datasets cannot fill the knowledge cap; per-source forget works', 
   const { createBrain } = require('../src/brain');
   const brain = createBrain({ file: null });
   await brain.init();
-  const generic = Array.from({ length: 3500 }, (_, i) =>
+  const generic = Array.from({ length: 35000 }, (_, i) =>
     `Generic assistant sentence number ${i} about general everyday topics.`);
   const g = brain.trainMany(generic, 'dataset:oasst2');
-  assert.equal(g.added, 3000);
+  assert.equal(g.added, 30000);
   assert.equal(g.knowledge_cap_reached, true);
   // His own data still has reserved slots, but bulk MCF training
-  // stops at 4,500 total so verified research/manual training always
-  // keeps the last 500 — one database click can't lock research out.
-  const own = Array.from({ length: 2500 }, (_, i) =>
+  // stops at 45,000 total so verified research/manual training always
+  // keeps the last 5,000 — one database click can't lock research out.
+  const own = Array.from({ length: 25000 }, (_, i) =>
     `Male Cyber Fighters record number ${i} from his own database entries.`);
   const o = brain.trainMany(own, 'dataset:mcf');
-  assert.equal(o.added, 1500);
+  assert.equal(o.added, 15000);
   assert.equal(o.knowledge_cap_reached, true);
-  assert.equal(brain.stats().learned_knowledge, 4500);
+  assert.equal(brain.stats().learned_knowledge, 45000);
   const research = brain.train(
     'Verified research fact that two independent sources agreed on.', 'research');
   assert.equal(research.added, 1);
   // Forgetting one dataset leaves the rest intact.
   const forgot = await brain.forgetSource('dataset:oasst2');
-  assert.equal(forgot.removed, 3000);
-  assert.equal(brain.stats().learned_knowledge, 1501);
+  assert.equal(forgot.removed, 30000);
+  assert.equal(brain.stats().learned_knowledge, 15001);
   // MCF training is forgettable by source too (HUD lists it now).
   const forgotMcf = await brain.forgetSource('dataset:mcf');
-  assert.equal(forgotMcf.removed, 1500);
+  assert.equal(forgotMcf.removed, 15000);
   assert.equal(brain.stats().learned_knowledge, 1);
 });
 
