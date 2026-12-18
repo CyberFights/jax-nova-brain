@@ -307,6 +307,67 @@ test('pulls knowledge from an existing database, secrets excluded', async () => 
   );
 });
 
+test('knowledge pull auto-discovers the MCF database when pointed at an empty one', async () => {
+  const { loadKnowledgeSources } = require('../src/sources');
+  // JJ live shape: KNOWLEDGE_MONGODB_URI set, no DB name anywhere, so
+  // the pull searched wrestling_bot and found 0; MCF data sits in
+  // cyberfights on the same cluster.
+  const clusters = {
+    wrestling_bot: { memory_r_jj_chats: [{ chats: [] }] },
+    cyberfights: {
+      users: [{ username: 'Shadow', display: 'Shadow King', passwordHash: 'supersecrethash', info: 'Shadow is the reigning underground champion from Toronto.' }],
+      federations: [{ name: 'Underground Kings', description: 'The Underground Kings federation runs Friday night shows.' }],
+    },
+  };
+  const fakeDb = (name) => ({
+    collection: (coll) => ({
+      find: () => ({ limit: () => ({ toArray: async () => (clusters[name] || {})[coll] || [] }) }),
+    }),
+    listCollections: () => ({ toArray: async () => Object.keys(clusters[name] || {}).map((n) => ({ name: n })) }),
+    admin: () => ({ listDatabases: async () => ({ databases: Object.keys(clusters).map((n) => ({ name: n })) }) }),
+  });
+  const result = await loadKnowledgeSources(
+    { uri: 'mongodb://fake', db: '', collections: ['users', 'federations'], maxDocs: 500 },
+    {
+      connectMongo: async (uri, dbName) => fakeDb(dbName || 'wrestling_bot'),
+      connectMongoClient: async () => ({ db: (name) => fakeDb(name || 'wrestling_bot') }),
+    },
+  );
+  assert.equal(result.database, 'cyberfights');
+  assert.equal(result.discovered, true);
+  assert.equal(result.counts.users, 1);
+  assert.equal(result.counts.federations, 1);
+  assert.doesNotMatch(result.entries.map((e) => e.text).join(' '), /supersecrethash/);
+});
+
+test('train from database keeps prose, not field fragments', async (t) => {
+  const data = {
+    users: [{
+      username: 'Shadow', height: 180, weight: 210, hometown: 'Toronto',
+      bio: 'Shadow has wrestled underground for ten years and never backs down from a challenge in the ring.',
+    }],
+  };
+  const { base, brain } = await startApp(t,
+    { KNOWLEDGE_MONGODB_URI: 'mongodb://fake', KNOWLEDGE_MONGODB_DB: 'cyberfights', KNOWLEDGE_COLLECTIONS: 'users' },
+    {
+      connectMongo: async () => ({
+        collection: (name) => ({
+          find: () => ({ limit: () => ({ toArray: async () => data[name] || [] }) }),
+        }),
+      }),
+    });
+  const refresh = await post(base, '/sources/refresh', {});
+  assert.equal(refresh.json.entries, 1);
+  const trained = await post(base, '/train/from_database', {});
+  assert.equal(trained.status, 200);
+  assert.equal(trained.json.entries, 1);
+  assert.equal(trained.json.trained, 1); // the bio sentence only
+  assert.equal(trained.json.added, 1);
+  assert.equal(brain.stats().learned_knowledge, 1);
+  // Live database knowledge still holds the full entry with fields.
+  assert.equal(brain.stats().database_knowledge, 1);
+});
+
 test('Qwen engine is optional: answers when ready, own brain falls back', async (t) => {
   const { createQwenEngine, DEFAULT_MODEL_URL } = require('../src/qwen');
   assert.match(DEFAULT_MODEL_URL, /Huihui-Qwen3\.5-9B-abliterated\.Q4_K_M\.gguf$/);
@@ -815,16 +876,26 @@ test('generic datasets cannot fill the knowledge cap; per-source forget works', 
   const g = brain.trainMany(generic, 'dataset:oasst2');
   assert.equal(g.added, 3000);
   assert.equal(g.knowledge_cap_reached, true);
-  // His own data still has the reserved 2,000 slots.
+  // His own data still has reserved slots, but bulk MCF training
+  // stops at 4,500 total so verified research/manual training always
+  // keeps the last 500 — one database click can't lock research out.
   const own = Array.from({ length: 2500 }, (_, i) =>
     `Male Cyber Fighters record number ${i} from his own database entries.`);
   const o = brain.trainMany(own, 'dataset:mcf');
-  assert.equal(o.added, 2000);
-  assert.equal(brain.stats().learned_knowledge, 5000);
+  assert.equal(o.added, 1500);
+  assert.equal(o.knowledge_cap_reached, true);
+  assert.equal(brain.stats().learned_knowledge, 4500);
+  const research = brain.train(
+    'Verified research fact that two independent sources agreed on.', 'research');
+  assert.equal(research.added, 1);
   // Forgetting one dataset leaves the rest intact.
   const forgot = await brain.forgetSource('dataset:oasst2');
   assert.equal(forgot.removed, 3000);
-  assert.equal(brain.stats().learned_knowledge, 2000);
+  assert.equal(brain.stats().learned_knowledge, 1501);
+  // MCF training is forgettable by source too (HUD lists it now).
+  const forgotMcf = await brain.forgetSource('dataset:mcf');
+  assert.equal(forgotMcf.removed, 1500);
+  assert.equal(brain.stats().learned_knowledge, 1);
 });
 
 test('mongo memory uses Wrestle-ai paths and reads its documents', async () => {

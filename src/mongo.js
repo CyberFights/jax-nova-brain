@@ -36,10 +36,9 @@ function resolveDbName(uri, dbName) {
   return dbName || dbNameFromUrl(uri) || 'wrestling_bot';
 }
 
-async function connectMongo(uri, dbName) {
-  const cacheKey = `${uri}|${dbName || ''}`;
-  if (!clients.has(cacheKey)) {
-    clients.set(cacheKey, (async () => {
+async function connectMongoClient(uri) {
+  if (!clients.has(uri)) {
+    clients.set(uri, (async () => {
       let MongoClient;
       try {
         ({ MongoClient } = require('mongodb'));
@@ -50,10 +49,15 @@ async function connectMongo(uri, dbName) {
       }
       const client = new MongoClient(uri, { serverSelectionTimeoutMS: 10000 });
       await client.connect();
-      return client.db(resolveDbName(uri, dbName));
+      return client;
     })());
   }
-  return clients.get(cacheKey);
+  return clients.get(uri);
 }
 
-module.exports = { connectMongo, dbNameFromUrl, resolveDbName, LEGACY_DB };
+async function connectMongo(uri, dbName) {
+  const client = await connectMongoClient(uri);
+  return client.db(resolveDbName(uri, dbName));
+}
+
+module.exports = { connectMongo, connectMongoClient, dbNameFromUrl, resolveDbName, LEGACY_DB };

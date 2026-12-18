@@ -31,7 +31,7 @@ const crypto = require('crypto');
 
 const { loadConfig, bool } = require('./src/config');
 const { createBrain } = require('./src/brain');
-const { loadKnowledgeSources } = require('./src/sources');
+const { loadKnowledgeSources, proseFromEntry } = require('./src/sources');
 const { createQwenEngine } = require('./src/qwen');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
@@ -67,14 +67,16 @@ function createApp(options = {}) {
 
   // Existing-database knowledge (read-only): pull members/federations/etc.
   // from another MongoDB so answers come from real site data.
-  const knowledgeState = { enabled: Boolean(config.knowledge.uri), counts: {}, refreshed_at: null, error: null };
+  const knowledgeState = { enabled: Boolean(config.knowledge.uri), counts: {}, refreshed_at: null, error: null, database: null, discovered: false };
   async function refreshKnowledge() {
     if (!knowledgeState.enabled) return knowledgeState;
     try {
-      const { entries, counts } = await loadKnowledgeSources(config.knowledge, options.deps || {});
+      const { entries, counts, database, discovered } = await loadKnowledgeSources(config.knowledge, options.deps || {});
       brain.setExternalKnowledge(entries);
       knowledgeState.entries = entries;
       knowledgeState.counts = counts;
+      knowledgeState.database = database || null;
+      knowledgeState.discovered = Boolean(discovered);
       knowledgeState.refreshed_at = new Date().toISOString();
       knowledgeState.error = null;
     } catch (err) {
@@ -252,7 +254,10 @@ function createApp(options = {}) {
         if (researchInfo.answer) {
           rawReply = researchInfo.verified
             ? `${researchInfo.answer} (Cross-checked across ${researchInfo.supporting_domains} independent sources, ` +
-              `confidence ${Math.round(researchInfo.confidence * 100)}% — saved to my brain.)`
+              `confidence ${Math.round(researchInfo.confidence * 100)}% — ` +
+              `${researchInfo.saved_to_brain
+                ? 'saved to my brain.'
+                : 'but my learned-knowledge cap is full, so I could not save it; forget a dataset in the HUD to make room.'})`
             : `${researchInfo.answer} (I found this but could not cross-verify it across independent sources, ` +
               `so I have not saved it as fact.)`;
           engineUsed = 'research';
@@ -751,6 +756,17 @@ function createApp(options = {}) {
         },
         elevenlabs: eleven.configured,
         google_search: Boolean(config.research && config.research.rapidApiKey),
+        // Database-knowledge pull status, so a 0-entry pull is
+        // diagnosable from /health (which database, auto-discovered
+        // or not) without exposing entries or error text.
+        knowledge: {
+          enabled: knowledgeState.enabled,
+          database: knowledgeState.database,
+          discovered: knowledgeState.discovered,
+          entries: (knowledgeState.entries || []).length,
+          error: Boolean(knowledgeState.error),
+          refreshed_at: knowledgeState.refreshed_at,
+        },
         ...brain.stats(),
       });
     }
@@ -948,15 +964,18 @@ function createApp(options = {}) {
         if (!entries.length) {
           return sendJson(res, 400, { error: 'No database knowledge pulled yet. Set KNOWLEDGE_MONGODB_URI/DB and refresh /sources first.' });
         }
-        const texts = entries
-          .map((entry) => asString(entry.text || entry))
-          .filter((text) => text.length >= 20)
-          .map((text) => text.slice(0, 4000));
+        // Train only on real prose (bios, posts, descriptions). The
+        // labelled field fragments in each entry already answer
+        // through live database knowledge; copying them into learned
+        // knowledge would fill the cap with "username: …" lines.
+        const texts = entries.flatMap((entry) =>
+          proseFromEntry(asString(entry.text || entry).slice(0, 4000)));
         // One batch = one brain save, however many entries were pulled.
         const result = brain.trainMany(texts, 'dataset:mcf');
         return sendJson(res, 200, {
-          trained: texts.length, added: result.added,
+          entries: entries.length, trained: texts.length, added: result.added,
           knowledge_cap_reached: result.knowledge_cap_reached,
+          reserved_for_research: result.reserved_for_research,
           brain: brain.stats(),
         });
       }
@@ -1053,11 +1072,12 @@ function createApp(options = {}) {
         return sendJson(res, 200, brain.stats());
       }
       if (method === 'GET' && route === '/sources') {
-        return sendJson(res, 200, { ...knowledgeState, database_knowledge: brain.stats().database_knowledge });
+        const { entries, ...state } = knowledgeState;
+        return sendJson(res, 200, { ...state, entries: (entries || []).length, database_knowledge: brain.stats().database_knowledge });
       }
       if (method === 'POST' && route === '/sources/refresh') {
-        const state = await refreshKnowledge();
-        return sendJson(res, 200, { ...state, database_knowledge: brain.stats().database_knowledge });
+        const { entries, ...state } = await refreshKnowledge();
+        return sendJson(res, 200, { ...state, entries: (entries || []).length, database_knowledge: brain.stats().database_knowledge });
       }
       if (method === 'DELETE' && route === '/brain') {
         return sendJson(res, 200, { reset: true, ...(await brain.resetLearned()) });

@@ -74,22 +74,17 @@ function docToEntry(collection, doc) {
   return { text, source: `db:${collection}` };
 }
 
-async function loadKnowledgeSources(config, deps = {}) {
-  const collections = config.collections && config.collections.length
-    ? config.collections
-    : DEFAULT_COLLECTIONS;
-  const connectMongo = deps.connectMongo || require('./mongo').connectMongo;
-  const db = await connectMongo(config.uri, config.db);
+async function pullFromDb(db, collections, maxDocs) {
   const entries = [];
   const counts = {};
   for (const name of collections) {
     try {
       const cursor = db.collection(name).find({});
       const docs = typeof cursor.limit === 'function'
-        ? await cursor.limit(config.maxDocs).toArray()
+        ? await cursor.limit(maxDocs).toArray()
         : await cursor.toArray();
       let kept = 0;
-      for (const doc of docs.slice(0, config.maxDocs)) {
+      for (const doc of docs.slice(0, maxDocs)) {
         const entry = docToEntry(name, doc);
         if (entry) { entries.push(entry); kept += 1; }
       }
@@ -98,7 +93,81 @@ async function loadKnowledgeSources(config, deps = {}) {
       counts[name] = `error: ${err.message}`;
     }
   }
-  return { entries, counts, collections };
+  return { entries, counts };
 }
 
-module.exports = { loadKnowledgeSources, docToEntry, DEFAULT_COLLECTIONS };
+/**
+ * Find the database on this cluster that actually holds the wanted
+ * collections. JJ's live pull returned 0 entries: with no
+ * KNOWLEDGE_MONGODB_DB set and no database in the URI path, the
+ * Wrestle-ai default (wrestling_bot) was searched for MCF collections
+ * that live in another database (cyberfights) on the same cluster.
+ * Read-only, allowlisted collections only, same sensitive-field rules.
+ */
+async function discoverDatabase(config, collections, deps) {
+  const connectClient = deps.connectMongoClient ||
+    (deps.connectMongo ? null : require('./mongo').connectMongoClient);
+  if (!connectClient) return null;
+  const client = await connectClient(config.uri);
+  const listed = await client.db().admin().listDatabases();
+  const names = (listed.databases || []).map((d) => d.name)
+    .filter((n) => !['admin', 'local', 'config'].includes(n));
+  let best = null;
+  for (const name of names) {
+    try {
+      const db = client.db(name);
+      const present = new Set(
+        (await db.listCollections().toArray()).map((c) => c.name));
+      const score = collections.filter((c) => present.has(c)).length;
+      if (!score) continue;
+      const rank = score * 10 + (name === 'cyberfights' ? 1 : 0);
+      if (!best || rank > best.rank) best = { name, db, rank };
+    } catch { /* no access to that database; skip it */ }
+  }
+  return best;
+}
+
+async function loadKnowledgeSources(config, deps = {}) {
+  const collections = config.collections && config.collections.length
+    ? config.collections
+    : DEFAULT_COLLECTIONS;
+  const connectMongo = deps.connectMongo || require('./mongo').connectMongo;
+  const { resolveDbName } = require('./mongo');
+  const configuredDb = resolveDbName(config.uri, config.db);
+  const db = await connectMongo(config.uri, config.db);
+  const first = await pullFromDb(db, collections, config.maxDocs);
+  if (first.entries.length) {
+    return { ...first, collections, database: configuredDb, discovered: false };
+  }
+  // Nothing where we were pointed: look across the same cluster for
+  // the database holding these collections instead of silently
+  // staying at 0. An explicitly correct pull never reaches here.
+  try {
+    const found = await discoverDatabase(config, collections, deps);
+    if (found && found.name !== configuredDb) {
+      const pulled = await pullFromDb(found.db, collections, config.maxDocs);
+      if (pulled.entries.length) {
+        return { ...pulled, collections, database: found.name, discovered: true };
+      }
+    }
+  } catch { /* discovery is best-effort; report the empty pull */ }
+  return { ...first, collections, database: configuredDb, discovered: false };
+}
+
+/**
+ * Prose worth training on from a pulled entry. docToEntry joins short
+ * fields as labelled fragments ("username: Shadow. height: 180. …")
+ * and lets long free text (bios, posts, descriptions) stand alone.
+ * The fragments already answer questions through live external
+ * knowledge; copying them into learned knowledge would fill the cap
+ * with field labels and shape his voice from them. Keep only real
+ * sentences: long enough, and not starting with a field label.
+ */
+function proseFromEntry(text) {
+  return String(text || '')
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 40 && !/^[A-Za-z][\w ]{0,28}:\s/.test(s));
+}
+
+module.exports = { loadKnowledgeSources, docToEntry, proseFromEntry, DEFAULT_COLLECTIONS };

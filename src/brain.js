@@ -378,6 +378,16 @@ function createBrain(options = {}) {
   // data out (the only undo used to be wiping ALL learned knowledge).
   const GENERIC_DATASET_CAP = 3000;
   const GENERIC_SOURCES = new Set(['dataset:oasst2', 'dataset:ultrachat', 'dataset:dolly']);
+  // His own MCF database gets the same protection in reverse: bulk
+  // training from it stops at 2,500 of its own sentences and may not
+  // push total learned knowledge past 4,500, so the last 500 slots
+  // always stay open for verified research and manual training.
+  // Without this, one "train from my database" click after the pull
+  // starts working could fill the cap, and research would then claim
+  // "saved to my brain" while train() silently added nothing.
+  const MCF_SOURCE = 'dataset:mcf';
+  const MCF_SOURCE_CAP = 2500;
+  const BULK_TOTAL_CAP = 4500;
   function train(text, source = 'document') {
     return trainMany([text], source);
   }
@@ -390,6 +400,18 @@ function createBrain(options = {}) {
    */
   function trainMany(texts, source = 'document') {
     const known = new Set(state.learnedKnowledge.map((k) => k.text));
+    let sourceCount = state.learnedKnowledge
+      .reduce((n, k) => n + (k.source === source ? 1 : 0), 0);
+    const capReached = () => {
+      if (GENERIC_SOURCES.has(source)) {
+        return state.learnedKnowledge.length >= GENERIC_DATASET_CAP;
+      }
+      if (source === MCF_SOURCE) {
+        return sourceCount >= MCF_SOURCE_CAP ||
+          state.learnedKnowledge.length >= BULK_TOTAL_CAP;
+      }
+      return state.learnedKnowledge.length >= KNOWLEDGE_CAP;
+    };
     let sentences = 0;
     let chars = 0;
     let added = 0;
@@ -398,10 +420,10 @@ function createBrain(options = {}) {
       if (!clean) continue;
       for (const sentence of sentencesOf(clean)) {
         sentences += 1;
-        const cap = GENERIC_SOURCES.has(source) ? GENERIC_DATASET_CAP : KNOWLEDGE_CAP;
-        if (state.learnedKnowledge.length < cap && !known.has(sentence)) {
+        if (!capReached() && !known.has(sentence)) {
           known.add(sentence);
           state.learnedKnowledge.push({ text: sentence, source });
+          sourceCount += 1;
           added += 1;
         }
       }
@@ -416,10 +438,11 @@ function createBrain(options = {}) {
       added,
       learned_knowledge: state.learnedKnowledge.length,
       knowledge_cap: KNOWLEDGE_CAP,
-      knowledge_cap_reached: state.learnedKnowledge.length >=
-        (GENERIC_SOURCES.has(source) ? GENERIC_DATASET_CAP : KNOWLEDGE_CAP),
+      knowledge_cap_reached: capReached(),
       reserved_for_own_data: Math.max(0, KNOWLEDGE_CAP -
         Math.max(state.learnedKnowledge.length, GENERIC_DATASET_CAP)),
+      reserved_for_research: Math.max(0, KNOWLEDGE_CAP -
+        Math.max(state.learnedKnowledge.length, BULK_TOTAL_CAP)),
     };
   }
 

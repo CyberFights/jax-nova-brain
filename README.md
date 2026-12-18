@@ -225,11 +225,17 @@ writes there. Set on the AI service:
 
 ```
 KNOWLEDGE_MONGODB_URI=${{MongoDB.MONGO_URL}}
-KNOWLEDGE_MONGODB_DB=cyberfights
+# KNOWLEDGE_MONGODB_DB=cyberfights   (optional)
 ```
 
-(Use your existing database's name. If MCF lives in a different Railway
-project, paste that MongoDB's public connection string instead.)
+`KNOWLEDGE_MONGODB_DB` is optional: if the pull finds nothing where it
+was pointed (e.g. no database name anywhere defaults to
+`wrestling_bot`), it searches the same cluster for the database that
+actually holds the MCF collections and uses that — check `/health`
+(`knowledge.database`, `knowledge.discovered`, `knowledge.entries`) to
+see where it landed. Set the variable only to pin a specific database.
+(If MCF lives in a different Railway project, paste that MongoDB's
+public connection string instead.)
 
 By default it pulls `users`, `federations`, `federationtournaments`,
 `forums`, `forumreplies`, `rooms`, `challenges`, and `matchrecords`

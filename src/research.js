@@ -280,8 +280,11 @@ async function researchAndLearn(brain, query, options = {}) {
     const entry = `Verified research on "${query}": ${result.answer} ` +
       `(cross-checked across ${result.supporting_domains} independent sources: ${domains}; ` +
       `confidence ${result.confidence})`;
-    brain.train(entry, 'research');
-    saved = true;
+    const trained = brain.train(entry, 'research');
+    // Honest save state: added > 0, or already known (sentences seen
+    // and cap not blocking). A full cap must not report "saved".
+    saved = trained.added > 0 ||
+      (trained.sentences > 0 && !trained.knowledge_cap_reached);
   }
   return { ...result, saved_to_brain: saved };
 }

@@ -345,6 +345,7 @@ async function refreshStats() {
 $('#aiStatsBtn').onclick = refreshStats;
 $('#aiTrainDatasetBtn').onclick = async () => {
   const name = $('#aiDatasetName').value;
+  if (name === 'mcf') { $('#aiTrainDbBtn').click(); return; }
   const image = name.startsWith('synthetic');
   // Remember where each dataset left off so the next click pulls NEW
   // rows instead of re-training the same first slice.
@@ -366,7 +367,9 @@ $('#aiTrainDatasetBtn').onclick = async () => {
 $('#aiTrainDbBtn').onclick = async () => {
   try {
     const data = await apiJson('/train/from_database', {});
-    displayCard('Training', `<p>Trained on ${data.trained} entries from your database.</p>`);
+    displayCard('Training', `<p>Trained on ${data.trained} prose sentences from ${data.entries} database entries ` +
+      `(${data.added} new). Field details stay in live database knowledge.` +
+      `${data.knowledge_cap_reached ? ' Database-training limit reached — 500 slots stay reserved for research and manual training.' : ''}</p>`);
     refreshStats();
   } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
 };
