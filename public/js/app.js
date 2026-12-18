@@ -43,11 +43,38 @@ try { new MicMeter(); } catch { /* meter optional */ }
 // engine file (audio.js) stays untouched; only the instance is wired,
 // with the access-code header its fetch doesn't send on its own.
 let elevenAvailable = false;
+// Header status chips: hud.setChips expects the voice-assistant repo's
+// /api/capabilities shape and was never called here, so every chip sat
+// red forever (and ENGINE stayed "—") even with ElevenLabs live.
+// Drive them from this server's /health instead.
+function refreshChips(health) {
+  const chip = (id, ok, label, title, warn = false) => {
+    const node = $(id);
+    if (!node) return;
+    node.classList.toggle('ok', Boolean(ok));
+    node.classList.toggle('warn', Boolean(warn));
+    node.querySelector('span').textContent = label;
+    node.title = title;
+  };
+  const el = Boolean(health?.elevenlabs);
+  chip('#chipBrain', Boolean(health?.ok), health?.brain || 'core',
+    health?.ok ? `Own brain: ${health.brain} (${health.model || ''})` : 'Brain unreachable');
+  chip('#chipVoice', el, el ? 'elevenlabs' : 'browser',
+    el ? 'ElevenLabs voice configured' : 'Browser speech synthesis', !el);
+  const micOk = Boolean(navigator.mediaDevices?.getUserMedia);
+  chip('#chipMic', micOk, 'mic',
+    micOk ? 'Microphone available' : 'No microphone access in this browser', !micOk);
+  chip('#chipNet', navigator.onLine, navigator.onLine ? 'net' : 'offline', 'Network');
+  chip('#chipUser', true, state.user, `Operator "${state.user}" — memory is scoped to this name`);
+  const engine = $('#ttsEngine');
+  if (engine) engine.textContent = el ? 'ELEVENLABS' : 'BROWSER';
+}
 let elVoices = [];
 let elSelectedVoice = localStorage.getItem('jax.elVoiceId') || null;
 async function enableElevenLabsVoice() {
   try {
     const health = await (await fetch('/health')).json();
+    refreshChips(health);
     if (!health.elevenlabs) return;
     elevenAvailable = true;
     if (localStorage.getItem('jax.voiceEngine') !== 'browser') {
@@ -361,7 +388,7 @@ $('#aiTrainDatasetBtn').onclick = async () => {
     displayCard('Training', `<p>${esc(name)}: ${data.trained ?? data.added ?? 0} ` +
       `${image ? 'images indexed' : 'rows trained into his brain'} ` +
       `(rows ${offset}–${data.next_offset ?? offset}).` +
-      `${data.knowledge_cap_reached ? ' Generic-dataset limit reached — 2,000 slots stay reserved for your database and manual training; new generic rows now only shape his voice.' : ''}</p>`);
+      `${data.knowledge_cap_reached ? ' Generic-dataset limit reached (30,000) — 20,000 slots stay reserved for your database, research and manual training; new generic rows now only shape his voice.' : ''}</p>`);
     refreshStats();
   } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
 };
@@ -373,7 +400,7 @@ $('#aiInternetBtn').onclick = async () => {
     displayCard('Internet training', `<p>Learned ${data.added} new sentences on “${esc(query)}” ` +
       `from ${data.pages_read} pages via ${esc(data.via)}.` +
       `${data.google_error ? ` Google search failed (${esc(data.google_error)}), so keyless search covered it.` : ''}` +
-      `${data.knowledge_cap_reached ? ' Internet-training limit reached — 2,000 slots stay reserved for your database, research and manual training.' : ''}</p>`);
+      `${data.knowledge_cap_reached ? ' Internet-training limit reached (30,000) — 20,000 slots stay reserved for your database, research and manual training.' : ''}</p>`);
     refreshStats();
   } catch (e) { displayCard('Internet training', `<p>${esc(e.message)}</p>`); }
 };
@@ -382,7 +409,7 @@ $('#aiTrainDbBtn').onclick = async () => {
     const data = await apiJson('/train/from_database', {});
     displayCard('Training', `<p>Trained on ${data.trained} prose sentences from ${data.entries} database entries ` +
       `(${data.added} new). Field details stay in live database knowledge.` +
-      `${data.knowledge_cap_reached ? ' Database-training limit reached — 500 slots stay reserved for research and manual training.' : ''}</p>`);
+      `${data.knowledge_cap_reached ? ' Database-training limit reached — 5,000 slots stay reserved for research and manual training.' : ''}</p>`);
     refreshStats();
   } catch (err) { displayCard('Training', `<p>${esc(err.message)}</p>`); }
 };
@@ -538,7 +565,7 @@ $('#lockForm').onsubmit = async (e) => {
   refreshStats();
   try {
     const health = await (await fetch('/health')).json();
-    $('#chipBrain span').textContent = health.brain || 'core';
+    refreshChips(health);
     $('#dockStatus').textContent = `${health.model || 'jax-nova-1'} · ${health.memory_backend || ''}`;
   } catch { $('#dockStatus').textContent = 'offline'; }
 })();

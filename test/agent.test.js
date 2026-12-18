@@ -740,6 +740,15 @@ test('holographic interface assets serve and voice engine is original', async (t
   assert.match(app, /pushToTalkScribe/);
   assert.match(app, /fetch\('\/api\/stt'/);
   assert.match(app, /jax\.voiceEngine/);
+  // Header chips must be driven from /health (they sat red forever and
+  // ENGINE stayed "—"), density select must match data-density, and
+  // cap copy must match the 50,000-sentence reserves.
+  assert.match(app, /function refreshChips\(health\)/);
+  assert.match(app, /refreshChips\(health\);/);
+  assert.match(app, /20,000 slots stay reserved/);
+  assert.match(app, /5,000 slots stay reserved/);
+  assert.doesNotMatch(app, /2,000 slots|500 slots/);
+  assert.match(index, /<option value="tactical" selected>Tactical<\/option>/);
   const audio = await (await fetch(base + '/js/audio.js')).text();
   assert.match(audio, /class Talker/);
   assert.match(audio, /class Listener/);
