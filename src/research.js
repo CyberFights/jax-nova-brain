@@ -303,8 +303,16 @@ async function trainFromInternet(brain, query, options = {}) {
   const rapidApiKey = options.rapidApiKey || process.env.RAPIDAPI_KEY || '';
   let hits = [];
   let via = 'google-rapidapi';
+  let googleError = '';
   if (rapidApiKey) {
-    hits = await searchRapidApiGoogle(fetchImpl, query, timeoutMs, rapidApiKey);
+    try {
+      hits = await searchRapidApiGoogle(fetchImpl, query, timeoutMs, rapidApiKey);
+    } catch (err) {
+      // A rejected/quota'd Google key must fall back to keyless search,
+      // not fail the whole training click.
+      googleError = String(err && err.message || err);
+      hits = [];
+    }
   }
   if (!hits.length) {
     via = 'keyless-search';
@@ -321,6 +329,25 @@ async function trainFromInternet(brain, query, options = {}) {
     seen.add(h.url);
     return true;
   }).slice(0, pages);
+  // Keep only on-topic prose: a raw page is mostly nav, cookie and
+  // newsletter boilerplate, and six full pages held ~1,700 sentences —
+  // three topic clicks would have filled the whole 5,000 learned-
+  // knowledge cap and locked out MCF/research saves. Per page, keep
+  // the 60 most on-topic sentences; the brain also caps this source
+  // like the generic datasets, reserving room for JJ's own data.
+  const terms = [...new Set(words(query))];
+  const boilerplate = /\b(cookies?|privacy policy|terms of (use|service)|subscribe|newsletter|sign up|log in|copyright|all rights reserved|advertisement|skip to (main )?content|follow us on|share this (article|page|post))\b/i;
+  const relevance = (sentence) => {
+    if (!terms.length) return 1;
+    const ws = words(sentence);
+    let score = 0;
+    for (const term of terms) {
+      const stem = term.slice(0, Math.min(6, term.length));
+      if (ws.some((w) => w.startsWith(stem) || term.startsWith(w.slice(0, Math.min(6, w.length))))) score += 1;
+    }
+    return score;
+  };
+  const perPageCap = Math.min(Math.max(1, options.perPageCap || 60), 200);
   const sentences = [];
   const sources = [];
   for (const hit of chosen) {
@@ -330,14 +357,21 @@ async function trainFromInternet(brain, query, options = {}) {
     } catch { /* snippet still trains */ }
     const clean = text.split(/(?<=[.!?])\s+/)
       .map((s) => s.trim())
-      .filter((s) => s.length >= 40 && s.length <= 320 && /[a-z]{3,}/i.test(s));
+      .filter((s) => s.length >= 40 && s.length <= 320 && /[a-z]{3,}/i.test(s))
+      .filter((s) => !boilerplate.test(s))
+      .map((s) => ({ s, score: relevance(s) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, perPageCap)
+      .map((x) => x.s);
     if (clean.length) sources.push({ title: hit.title, url: hit.url, domain: domainOf(hit.url), sentences: clean.length });
     sentences.push(...clean);
   }
   const unique = [...new Set(sentences)];
   const result = brain.trainMany(unique, 'internet:google');
   return {
-    query, via, pages_read: sources.length, sentences: unique.length,
+    query, via, ...(googleError ? { google_error: googleError } : {}),
+    pages_read: sources.length, sentences: unique.length,
     added: result.added, knowledge_cap_reached: result.knowledge_cap_reached,
     sources,
   };

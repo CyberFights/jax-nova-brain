@@ -346,6 +346,7 @@ $('#aiStatsBtn').onclick = refreshStats;
 $('#aiTrainDatasetBtn').onclick = async () => {
   const name = $('#aiDatasetName').value;
   if (name === 'mcf') { $('#aiTrainDbBtn').click(); return; }
+  if (name === 'internet-google') { $('#aiInternetBtn').click(); return; }
   const image = name.startsWith('synthetic');
   // Remember where each dataset left off so the next click pulls NEW
   // rows instead of re-training the same first slice.
@@ -370,7 +371,9 @@ $('#aiInternetBtn').onclick = async () => {
   try {
     const data = await apiJson('/train/internet', { query, pages: 6 });
     displayCard('Internet training', `<p>Learned ${data.added} new sentences on “${esc(query)}” ` +
-      `from ${data.pages_read} pages via ${esc(data.via)}.</p>`);
+      `from ${data.pages_read} pages via ${esc(data.via)}.` +
+      `${data.google_error ? ` Google search failed (${esc(data.google_error)}), so keyless search covered it.` : ''}` +
+      `${data.knowledge_cap_reached ? ' Internet-training limit reached — 2,000 slots stay reserved for your database, research and manual training.' : ''}</p>`);
     refreshStats();
   } catch (e) { displayCard('Internet training', `<p>${esc(e.message)}</p>`); }
 };
@@ -386,7 +389,8 @@ $('#aiTrainDbBtn').onclick = async () => {
 $('#aiForgetDatasetBtn').onclick = async () => {
   const name = $('#aiDatasetName').value;
   try {
-    const data = await apiJson('/brain/forget_source', { source: `dataset:${name}` });
+    const source = name === 'internet-google' ? 'internet:google' : `dataset:${name}`;
+    const data = await apiJson('/brain/forget_source', { source });
     localStorage.removeItem(`jax-dataset-offset:${name}`);
     displayCard('Training', `<p>Forgot ${data.removed ?? 0} learned sentences from ${esc(name)}. ` +
       `His other training is untouched; voice flavour from it fades only on a full brain reset.</p>`);

@@ -353,6 +353,15 @@ never saved as fact. With `RESEARCH_AUTO=true` (default) he also
 researches questions his brain cannot answer. `RESEARCH_ENABLED=false`
 turns the whole thing off and he is fully offline again.
 
+`POST /train/internet {query, pages}` — the HUD's "Train from Google"
+field — is bulk internet training instead: Google finds the top pages
+(keyless search covers a missing/rejected Google key), he reads them
+and trains on the on-topic prose only, boilerplate filtered out,
+capped per page and as a generic bulk source so it can never fill
+the learned-knowledge cap and lock out MCF/research saves. Tagged
+`internet:google`; forget it from the HUD dataset list ("Google
+internet training") or `POST /brain/forget_source`.
+
 ## Default personality (system prompt)
 
 Yes: save a system prompt once and every chat uses it. Per user:

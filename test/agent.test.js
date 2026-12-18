@@ -1283,3 +1283,44 @@ test('internet training uses Google first and trains on fetched pages', async ()
   assert.ok(result.added >= 2);
   assert.ok(brain.stats().learned_knowledge >= 2);
 });
+
+test('internet training keeps on-topic prose only, caps per page, survives Google failure', async () => {
+  const { trainFromInternet } = require('../src/research');
+  const { createBrain } = require('../src/brain');
+  const brain = createBrain({ file: null });
+  const page = '<html><body>' +
+    Array.from({ length: 400 }, (_, i) =>
+      `<p>Professional wrestling fact ${i} describes championship history and famous matches.</p>`).join(' ') +
+    '<p>We use cookies to improve your experience and analyse traffic on this website.</p>' +
+    '<p>Subscribe to our newsletter for weekly updates and special partner offers.</p>' +
+    '<p>Gardening tomatoes need full sun and regular watering through the summer months.</p>' +
+    '</body></html>';
+  const fakeFetch = async (url) => {
+    if (String(url).includes('google-search74')) {
+      return { ok: true, json: async () => ({ results: Array.from({ length: 6 }, (_, i) => ({
+        title: `p${i}`, url: `https://example${i}.com/x`,
+        description: `Professional wrestling history snippet ${i} with detail worth learning.`,
+      })) }) };
+    }
+    return { ok: true, text: async () => page };
+  };
+  const result = await trainFromInternet(brain, 'professional wrestling history',
+    { fetchImpl: fakeFetch, rapidApiKey: 'test-key', pages: 6 });
+  assert.ok(result.added <= 360, `one click added ${result.added}, expected <= 360`);
+  const learned = brain.stats().learned_knowledge;
+  assert.ok(learned <= 360);
+  // Google rejecting the key falls back to keyless instead of throwing.
+  const failing = async (url) => {
+    if (String(url).includes('google-search74')) return { ok: false, status: 429 };
+    if (String(url).includes('duckduckgo')) {
+      return { ok: true, text: async () => '<a class="result__a" href="https://example.com/w">Wrestling</a><a class="result__snippet">Professional wrestling history began in carnival catch wrestling shows.</a>' };
+    }
+    if (String(url).includes('bing.com')) return { ok: true, text: async () => '<rss></rss>' };
+    return { ok: true, text: async () => '<p>Professional wrestling championships became central prizes during the twentieth century.</p>' };
+  };
+  const fallback = await trainFromInternet(createBrain({ file: null }),
+    'professional wrestling history', { fetchImpl: failing, rapidApiKey: 'bad-key', pages: 3 });
+  assert.equal(fallback.via, 'keyless-search');
+  assert.match(fallback.google_error, /429/);
+  assert.ok(fallback.added >= 1);
+});

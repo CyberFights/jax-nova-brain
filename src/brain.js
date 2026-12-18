@@ -377,7 +377,9 @@ function createBrain(options = {}) {
   // so one 500-row OASST2/UltraChat/Dolly click can't lock his own
   // data out (the only undo used to be wiping ALL learned knowledge).
   const GENERIC_DATASET_CAP = 3000;
-  const GENERIC_SOURCES = new Set(['dataset:oasst2', 'dataset:ultrachat', 'dataset:dolly']);
+  // Google internet training counts as generic bulk too: without this
+  // it could fill all 5,000 slots and lock out MCF/research saves.
+  const GENERIC_SOURCES = new Set(['dataset:oasst2', 'dataset:ultrachat', 'dataset:dolly', 'internet:google']);
   // His own MCF database gets the same protection in reverse: bulk
   // training from it stops at 2,500 of its own sentences and may not
   // push total learned knowledge past 4,500, so the last 500 slots
