@@ -25,6 +25,7 @@ const talker = new Talker({
   onLevel: (v) => reactor.setLevel(v),
   onState: (s) => setState(s === 'speaking' ? 'speaking' : 'idle'),
 });
+let interimTimer = null;
 const listener = new Listener({
   wakeWords: ['hey jax', 'hey nova', 'jax'],
   onWake: () => setState('listening'),
@@ -33,6 +34,22 @@ const listener = new Listener({
     const el = $('#interim');
     el.hidden = !text;
     el.querySelector('.interim-text').textContent = text || '';
+    // Interim-only trap: Chrome sometimes sends interim transcripts
+    // with no final result after the wake word. The Listener only
+    // buffers final text and only arms its silence timer once the
+    // buffer is non-empty, so he would sit in "listening" forever
+    // and never respond. Mirror the interim text into the buffer
+    // and finalize on our own silence timer. (audio.js stays intact.)
+    clearTimeout(interimTimer);
+    if (text && listener.mode === 'command') {
+      const clean = text.replace(/^\s*(hey\s+)?(jax(\s+nova)?|nova)\b[\s,.:;!?-]*/i, '').trim();
+      if (clean.length > 1) {
+        if (!listener.buffer) listener.buffer = clean;
+        interimTimer = setTimeout(() => {
+          if (listener.mode === 'command' && listener.buffer) listener.finalizeCommand();
+        }, 1800);
+      }
+    }
   },
   onStateChange: (s) => { if (s === 'wake') setState('wake'); },
   onError: () => {},
