@@ -1276,3 +1276,15 @@ body.asleep #reactorWrap::after {
    the JAX BRAIN panel below it is tall; the rail scrolls the rest. */
 .display-panel { flex: 0 0 auto; min-height: 220px; }
 .display-stack { min-height: 160px; max-height: 38vh; }
+
+/* Mobile: the fixed dock covered the text console. Pin the console
+   directly above the dock so the input is always reachable, and
+   give the page bottom room for both. */
+@media (max-width: 700px) {
+  .shell { padding-bottom: 158px; }
+  .console {
+    position: fixed; left: 8px; right: 8px; bottom: 72px;
+    z-index: 41; width: auto;
+    background: linear-gradient(180deg, rgba(10, 24, 40, 0.92), rgba(5, 12, 22, 0.96));
+  }
+}
