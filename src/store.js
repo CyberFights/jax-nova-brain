@@ -26,6 +26,7 @@ function emptyUser() {
     characters: {},    // personKey -> saved character reference (image gen)
     defaultPersonality: '', // saved system prompt used when a chat sends none
     mood: null,         // {value,label,updated} persistent mood
+    voiceprints: {},    // personKey -> { name, vector, samples, updated_at }
     migratedFromLegacy: false, // legacy jax_nova agent_state already merged in
   };
 }
@@ -150,6 +151,37 @@ function withBehaviour(backend) {
     },
 
     // ---- personality profiles (saved personas) ----
+    // ---- voiceprints (speaker recognition, name-linked) ----
+    async saveVoiceprint(userId, name, vector) {
+      const { mergeVector } = require('./voiceprint');
+      return mutate(userId, (user) => {
+        if (!user.voiceprints) user.voiceprints = {};
+        // jax_state (where voiceprints persist in Mongo) is only written
+        // with the chat scope — ensure it exists or enrollment is lost.
+        scopeOf(user, SCOPES.CHAT);
+        const key = personKey(name);
+        const existing = user.voiceprints[key];
+        const saved = existing
+          ? { name: existing.name, vector: mergeVector(existing.vector, existing.samples, vector),
+              samples: (existing.samples || 1) + 1, updated_at: new Date().toISOString() }
+          : { name: String(name).trim(), vector, samples: 1, updated_at: new Date().toISOString() };
+        user.voiceprints[key] = saved;
+        return { name: saved.name, samples: saved.samples };
+      });
+    },
+    async listVoiceprints(userId) {
+      return read(userId, (user) => Object.values(user.voiceprints || {})
+        .map(({ name, vector, samples, updated_at }) => ({ name, vector, samples, updated_at })), []);
+    },
+    async deleteVoiceprint(userId, name) {
+      return mutate(userId, (user) => {
+        scopeOf(user, SCOPES.CHAT); // see saveVoiceprint: jax_state rewrite
+        if (!user.voiceprints || !user.voiceprints[personKey(name)]) return false;
+        delete user.voiceprints[personKey(name)];
+        return true;
+      });
+    },
+
     async getProfile(userId, personName) {
       return read(userId, (user) => user.profiles[personKey(personName)] || null, null);
     },
@@ -341,6 +373,7 @@ function mergeLegacyUser(user, legacy) {
   }
   user.chatPersonality = { ...(legacy.chatPersonality || {}), ...(user.chatPersonality || {}) };
   user.characters = { ...(legacy.characters || {}), ...(user.characters || {}) };
+  user.voiceprints = { ...(legacy.voiceprints || {}), ...(user.voiceprints || {}) };
   user.profiles = { ...(legacy.profiles || {}), ...(user.profiles || {}) };
   if (!user.defaultPersonality) user.defaultPersonality = legacy.defaultPersonality || '';
   if (!user.mood) user.mood = legacy.mood || null;
@@ -392,6 +425,7 @@ function mongoBackend(uri, dbName, connectMongo) {
             user.characters = factsDoc.jax_state.characters || {};
             user.defaultPersonality = factsDoc.jax_state.defaultPersonality || '';
             user.mood = factsDoc.jax_state.mood || null;
+            user.voiceprints = factsDoc.jax_state.voiceprints || {};
             user.migratedFromLegacy = Boolean(
               factsDoc.jax_state.migrated_from_jax_nova_agent_state);
             for (const [scopeName, scopeData] of Object.entries(factsDoc.jax_state.personaScopes || {})) {
@@ -452,6 +486,7 @@ function mongoBackend(uri, dbName, connectMongo) {
             characters: user.characters || {},
             defaultPersonality: user.defaultPersonality || '',
             mood: user.mood || null,
+            voiceprints: user.voiceprints || {},
             personaScopes,
             migrated_from_jax_nova_agent_state: Boolean(user.migratedFromLegacy),
           };

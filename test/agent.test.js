@@ -1333,3 +1333,77 @@ test('internet training keeps on-topic prose only, caps per page, survives Googl
   assert.match(fallback.google_error, /429/);
   assert.ok(fallback.added >= 1);
 });
+
+test('voiceprint: enroll, recognise same voice, reject stranger, forget', async (t) => {
+  const fs = require('fs');
+  const path = require('path');
+  // Browser module is ESM in a CommonJS package: import via data URL.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'voiceprint.js'), 'utf8');
+  const { fingerprint } = await import(
+    `data:text/javascript;base64,${Buffer.from(src).toString('base64')}`);
+  const voice = ({ f0, formants, seed = 1, noise = 0.01 }) => {
+    let s = seed;
+    const rnd = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
+    const sr = 16000, out = new Float32Array(sr * 3);
+    const vowels = [[730, 1090], [530, 1840], [440, 1020], [570, 840]];
+    let phase = 0;
+    for (let i = 0; i < out.length; i++) {
+      const time = i / sr;
+      const seg = Math.floor(time / 0.35) % vowels.length;
+      const f = f0 * (1 + 0.06 * Math.sin(2 * Math.PI * 0.7 * time + seed));
+      phase += (2 * Math.PI * f) / sr;
+      let v = 0;
+      for (let h = 1; h <= 24 && f * h <= 7500; h++) {
+        let amp = 1 / h;
+        for (const F of [...formants, ...vowels[seg].map((x) => (x * formants[0]) / 500)]) {
+          amp *= 1 + 2.2 * Math.exp(-((f * h - F) ** 2) / (2 * 180 ** 2));
+        }
+        v += amp * Math.sin(h * phase + h * 0.3 * Math.sin(seed + h));
+      }
+      out[i] = 0.12 * (0.55 + 0.45 * Math.sin(2 * Math.PI * 2.1 * time + seed) ** 2) * v
+        + noise * (rnd() * 2 - 1);
+    }
+    return fingerprint(out, sr).vector;
+  };
+  const jeremy = { f0: 110, formants: [500, 1500, 2500] };
+  const vesper = { f0: 210, formants: [650, 1900, 2900] };
+  const stranger = { f0: 135, formants: [420, 1200, 2200] };
+
+  const { base } = await startApp(t);
+  const enroll = await post(base, '/api/voice/enroll',
+    { user_id: 'jj', name: 'Jeremy', fingerprint: voice({ ...jeremy, seed: 1 }) });
+  assert.equal(enroll.json.enrolled, true);
+  await post(base, '/api/voice/enroll',
+    { user_id: 'jj', name: 'Vesper', fingerprint: voice({ ...vesper, seed: 2 }) });
+  // Re-enrolling strengthens (averages) instead of duplicating.
+  const again = await post(base, '/api/voice/enroll',
+    { user_id: 'jj', name: 'Jeremy', fingerprint: voice({ ...jeremy, seed: 5 }) });
+  assert.equal(again.json.samples, 2);
+
+  const same = await post(base, '/api/voice/identify',
+    { user_id: 'jj', fingerprint: voice({ ...jeremy, seed: 7, noise: 0.05 }) });
+  assert.equal(same.json.matched, true);
+  assert.equal(same.json.name, 'Jeremy');
+  const other = await post(base, '/api/voice/identify',
+    { user_id: 'jj', fingerprint: voice({ ...vesper, seed: 9 }) });
+  assert.equal(other.json.name, 'Vesper');
+  const unknown = await post(base, '/api/voice/identify',
+    { user_id: 'jj', fingerprint: voice({ ...stranger, seed: 3 }) });
+  assert.equal(unknown.json.matched, false);
+  assert.equal(unknown.json.name, null);
+
+  const list = await (await fetch(`${base}/api/voice/list?user_id=jj`)).json();
+  assert.deepEqual(list.voices.map((v) => v.name).sort(), ['Jeremy', 'Vesper']);
+  assert.ok(!('vector' in list.voices[0]), 'list must not leak fingerprints');
+  const bad = await post(base, '/api/voice/enroll',
+    { user_id: 'jj', name: 'Bad', fingerprint: [1, 2, 3] });
+  assert.equal(bad.status, 400);
+  const del = await fetch(`${base}/api/voice`, {
+    method: 'DELETE', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user_id: 'jj', name: 'Vesper' }) });
+  assert.equal((await del.json()).deleted, true);
+  const after = await (await fetch(`${base}/api/voice/list?user_id=jj`)).json();
+  assert.deepEqual(after.voices.map((v) => v.name), ['Jeremy']);
+  // Silence is refused at capture, not enrolled as a voice.
+  assert.throws(() => fingerprint(new Float32Array(16000), 16000), /too quiet/);
+});

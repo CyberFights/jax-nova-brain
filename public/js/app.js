@@ -8,6 +8,7 @@
 import { Reactor } from './reactor.js';
 import { Hud } from './hud.js';
 import { Talker, Listener, MicMeter } from './audio.js';
+import { recordVoiceprint } from './voiceprint.js';
 
 const $ = (s) => document.querySelector(s);
 const state = {
@@ -450,6 +451,79 @@ $('#reactorWrap').addEventListener('click', () => {
   startListening();
 });
 $('#micBtn').onclick = () => startListening();
+
+/* ---- voice recognition (own MFCC voiceprint, audio stays on device) ---- */
+async function refreshVoices() {
+  try {
+    const res = await api(`/api/voice/list?user_id=${encodeURIComponent(state.user)}`);
+    const { voices } = await res.json();
+    $('#voiceStatus').textContent = voices.length
+      ? voices.map((v) => `${v.name} · ${v.samples} sample${v.samples === 1 ? '' : 's'}`).join('\n')
+      : 'no voices enrolled yet';
+  } catch { /* locked or offline — status stays */ }
+}
+let voiceBusy = false;
+async function voiceCapture(seconds, label) {
+  if (voiceBusy) return null;
+  voiceBusy = true;
+  try {
+    setState('listening');
+    const print = await recordVoiceprint(seconds,
+      (left) => { $('#voiceStatus').textContent = `${label} — speak now… ${left}`; });
+    log(`voiceprint: ${print.frames} voiced frames, pitch ~${print.pitchHz}Hz`);
+    return print;
+  } catch (err) {
+    $('#voiceStatus').textContent = `voice: ${err.message}`;
+    return null;
+  } finally {
+    voiceBusy = false;
+    setState(state.wake ? 'wake' : 'idle');
+  }
+}
+$('#voiceEnrollBtn').onclick = async () => {
+  const name = $('#voiceName').value.trim() || state.user;
+  const print = await voiceCapture(4, `enrolling ${name}`);
+  if (!print) return;
+  const data = await apiJson('/api/voice/enroll',
+    { user_id: state.user, name, fingerprint: print.vector });
+  $('#voiceStatus').textContent = data.enrolled
+    ? `${data.name} enrolled (${data.samples} sample${data.samples === 1 ? '' : 's'}) — enroll again to strengthen it`
+    : `enroll failed: ${data.error || 'unknown'}`;
+  log(`voice enrolled: ${name}`);
+  refreshVoices();
+};
+$('#voiceIdentifyBtn').onclick = async () => {
+  const print = await voiceCapture(3, 'identifying');
+  if (!print) return;
+  const data = await apiJson('/api/voice/identify',
+    { user_id: state.user, fingerprint: print.vector });
+  if (data.matched) {
+    $('#voiceStatus').textContent =
+      `recognised: ${data.name} (${Math.round(data.score * 100)}% match)`;
+    // Link the voice to the name: Jax now loads that person's memory.
+    state.user = data.name;
+    localStorage.setItem('jax.user', state.user);
+    $('#chipUser span').textContent = state.user;
+    showUtterance('jax', `I know that voice. Good to hear you, ${data.name}.`);
+    log(`voice recognised: ${data.name}`);
+  } else {
+    $('#voiceStatus').textContent = data.score
+      ? `unknown voice (closest ${Math.round(data.score * 100)}% — below the match line)`
+      : 'unknown voice — nobody enrolled yet';
+    log('voice not recognised');
+  }
+};
+$('#voiceForgetBtn').onclick = async () => {
+  const name = $('#voiceName').value.trim();
+  if (!name) { $('#voiceStatus').textContent = 'type the name to forget first'; return; }
+  const res = await api('/api/voice', {
+    method: 'DELETE', body: JSON.stringify({ user_id: state.user, name }) });
+  const data = await res.json();
+  $('#voiceStatus').textContent = data.deleted ? `${name} forgotten` : `no voice saved for ${name}`;
+  refreshVoices();
+};
+refreshVoices();
+
 
 /* ---- dock + drawer (original controls) ---- */
 $('#themeSwatches').addEventListener('click', (e) => {

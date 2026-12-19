@@ -44,6 +44,7 @@ const { deeplTranslate } = require('./src/deepl');
 const { createElevenLabs, sanitizeForSpeech } = require('./src/elevenlabs');
 const { describeError, installProcessFailsafe } = require('./src/failsafe');
 const { createStore, SCOPES, personaScope } = require('./src/store');
+const voiceprint = require('./src/voiceprint');
 const engine = require('./src/engine');
 const personality = require('./src/personality');
 const { extractText, parseMultipart, DocumentError } = require('./src/documents');
@@ -832,6 +833,41 @@ function createApp(options = {}) {
         } catch (err) {
           return sendJson(res, 502, { error: err.message });
         }
+      }
+      /* Voice recognition: browser sends an MFCC fingerprint vector
+         (audio never leaves the device); stored name-linked in JJ's
+         own store. Recognition only, never authentication. */
+      if (route === '/api/voice' || route.startsWith('/api/voice/')) {
+        const rawVoice = ['POST', 'DELETE'].includes(method) ? await readBody(req) : Buffer.alloc(0);
+        let vbody = {};
+        try { vbody = JSON.parse(rawVoice.toString('utf8') || '{}'); } catch { /* empty */ }
+        const vuser = asString(vbody.user_id || url.searchParams.get('user_id')).trim();
+        if (!vuser) return sendJson(res, 400, { error: 'Missing user_id.' });
+        if (method === 'POST' && route === '/api/voice/enroll') {
+          const name = asString(vbody.name).trim().slice(0, 48);
+          if (!name) return sendJson(res, 400, { error: 'Missing name.' });
+          if (!voiceprint.validVector(vbody.fingerprint)) {
+            return sendJson(res, 400, { error: 'Bad fingerprint.' });
+          }
+          const saved = await store.saveVoiceprint(
+            vuser, name, voiceprint.normalize(vbody.fingerprint));
+          return sendJson(res, 200, { enrolled: true, ...saved });
+        }
+        if (method === 'POST' && route === '/api/voice/identify') {
+          const enrolled = await store.listVoiceprints(vuser);
+          return sendJson(res, 200, voiceprint.identify(vbody.fingerprint, enrolled));
+        }
+        if (method === 'GET' && route === '/api/voice/list') {
+          const enrolled = await store.listVoiceprints(vuser);
+          return sendJson(res, 200, { voices: enrolled.map(
+            ({ name, samples, updated_at }) => ({ name, samples, updated_at })) });
+        }
+        if (method === 'DELETE' && route === '/api/voice') {
+          const name = asString(vbody.name || url.searchParams.get('name')).trim();
+          const deleted = name ? await store.deleteVoiceprint(vuser, name) : false;
+          return sendJson(res, 200, { deleted });
+        }
+        return sendJson(res, 404, { error: 'Not found.' });
       }
       if (method === 'GET' && route === '/v1/models') {
         return sendJson(res, 200, {

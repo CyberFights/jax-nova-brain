@@ -217,6 +217,12 @@
       <div class="field"><label>Image dataset (real_photos_ref)</label>
         <input id="aiDatasetFilter" type="text" placeholder="shard filter e.g. male_anatomy" spellcheck="false" />
         <button class="mini" id="aiDatasetBtn" type="button">fetch shard</button></div>
+      <div class="field"><label>Voice recognition (own voiceprint)</label>
+        <input id="voiceName" type="text" placeholder="name for this voice…" spellcheck="false" />
+        <button class="mini" id="voiceEnrollBtn" type="button">enroll my voice (4s)</button>
+        <button class="mini" id="voiceIdentifyBtn" type="button">who is speaking? (3s)</button>
+        <button class="mini" id="voiceForgetBtn" type="button">forget this voice</button>
+        <pre class="sys-report" id="voiceStatus">no voices enrolled yet</pre></div>
       <div class="field"><label>Brain stats</label>
         <pre class="sys-report" id="brainStats">—</pre>
         <button class="mini" id="aiStatsBtn" type="button">refresh</button></div>
