@@ -33,6 +33,7 @@ const { loadConfig, bool } = require('./src/config');
 const { createBrain, extractUserFacts } = require('./src/brain');
 const { loadKnowledgeSources, proseFromEntry } = require('./src/sources');
 const { createQwenEngine } = require('./src/qwen');
+const { createTeacher } = require('./src/teacher');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
 const { DatasetLibrary } = require('./src/dataset');
@@ -94,6 +95,7 @@ function createApp(options = {}) {
   }
   const store = options.store || createStore(config.memory);
   const qwen = options.qwen || createQwenEngine(config.qwen, options.deps || {});
+  const teacher = options.teacher || createTeacher(config.teacher, options.deps || {});
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
   const eleven = options.eleven || createElevenLabs(config.eleven || {},
@@ -753,6 +755,7 @@ function createApp(options = {}) {
         external_ai: false,
         memory_backend: store.backend,
         qwen: qwen.status(),
+        teacher: teacher.status(),
         photo: photo.status(),
         // Lets JJ verify DEEPL_API_KEY registered in Railway without
         // exposing the key itself.
@@ -1006,6 +1009,25 @@ function createApp(options = {}) {
         }
         st.lastSpoke = now;
         ambientState.set(channel, st);
+        // Teacher mode: Mistral answers, the pair trains the own
+        // brain (tagged for one-click forget), own brain is fallback.
+        if (teacher.status().enabled) {
+          const taught = await teacher.ask(userId, stripMentions(message) || message);
+          if (taught) {
+            try {
+              brain.trainMany([taught], 'mistral-teacher');
+              await store.storeMessage(userId, message, 'user', SCOPES.CHAT);
+              await store.storeMessage(userId, taught, 'assistant', SCOPES.CHAT);
+            } catch { /* learning is best effort, reply still goes out */ }
+            if (textMode) {
+              res.writeHead(200, { 'content-type': 'text/plain' });
+              return res.end(taught.slice(0, 1900));
+            }
+            return sendJson(res, 200, { respond: true,
+              reason: decision.reason, learned: true,
+              response: taught, engine: 'mistral-teacher' });
+          }
+        }
         const r = await wrestlingChat({ ...abody, user_id: userId,
           message: stripMentions(message) || message });
         if (textMode) {

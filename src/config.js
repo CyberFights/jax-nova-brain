@@ -42,6 +42,15 @@ function loadConfig(env = process.env) {
       temperature: Number(env.QWEN_TEMPERATURE) || 0.8,
       timeoutMs: int(env.QWEN_TIMEOUT_MS, 120000),
     },
+    // Mistral teacher (temporary bridge, off by default): Wrestle-ai
+    // answers, pairs train the own brain. TEACHER_ENABLED=true +
+    // WRESTLE_AI_URL=https://your-wrestle-ai.up.railway.app
+    teacher: {
+      enabled: bool(env.TEACHER_ENABLED, false),
+      url: env.WRESTLE_AI_URL || env.TEACHER_URL || '',
+      apiKey: env.TEACHER_API_KEY || '',
+      timeoutMs: int(env.TEACHER_TIMEOUT_MS, 20000),
+    },
     // Optional photo engine (FLUX.1-schnell local, off by default).
     dataset: {
       repo: env.DATASET_REPO || 'rectangleworm/real_photos_ref',

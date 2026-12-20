@@ -424,3 +424,13 @@ addressed directly, referenced by name, or holding relevant knowledge;
 wrestling-topic chime-ins are limited by cooldown/hourly cap
 (`AMBIENT_SENSITIVITY`, `AMBIENT_COOLDOWN_MS`, `AMBIENT_HOURLY_CAP`).
 Facts from silent messages are still learned per author.
+
+## Mistral teacher mode
+
+Set `TEACHER_ENABLED=true` and `WRESTLE_AI_URL` to your Wrestle-ai
+deployment. Ambient replies then come from Mistral while every
+message+reply pair trains the own brain under source
+`mistral-teacher` (forget it anytime via `/brain/forget_source` or the
+HUD). Silent messages never reach the teacher. If the teacher is off,
+unreachable, or slow, the own brain answers. `/health` reports
+`teacher.enabled`.

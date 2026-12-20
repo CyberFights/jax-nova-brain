@@ -1526,3 +1526,30 @@ test('researched knowledge is spoken like a person, not a filing label', async (
   assert.match(r.json.response, /PJ/);
   assert.equal((r.json.response.match(/PJ/g) || []).length, 1);
 });
+
+test('mistral teacher answers ambient and trains own brain', async (t) => {
+  const calls = [];
+  const fakeFetch = async (url, opts) => {
+    calls.push({ url, body: JSON.parse(opts.body) });
+    return { ok: true, json: async () => ({
+      response: 'The grappling hook is a classic for a reason, trust me.' }) };
+  };
+  const { base, brain } = await startApp(t,
+    { TEACHER_ENABLED: 'true', WRESTLE_AI_URL: 'https://wrestle.example' },
+    { fetchImpl: fakeFetch });
+  const before = brain.stats().learned_knowledge;
+  const r = await post(base, '/ambient',
+    { user_id: 'jj', channel_id: 'general', message: 'Jax, thoughts on grappling?' });
+  assert.equal(r.json.respond, true);
+  assert.equal(r.json.engine, 'mistral-teacher');
+  assert.match(r.json.response, /grappling hook/);
+  assert.equal(calls[0].url, 'https://wrestle.example/wrestling_chat');
+  assert.ok(brain.stats().learned_knowledge > before); // pair trained
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.teacher.enabled, true);
+  // Silent messages never reach the teacher.
+  const silent = await post(base, '/ambient',
+    { user_id: 'jj', channel_id: 'general', message: 'nice weather today' });
+  assert.equal(silent.json.respond, false);
+  assert.equal(calls.length, 1);
+});
