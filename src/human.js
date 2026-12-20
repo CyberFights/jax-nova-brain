@@ -51,9 +51,18 @@ function updateMood(previous, userMessage) {
   if (/\b(sad|tired|hurt|lonely|bad day|rough|stressed|anxious|nervous)\b/.test(msg)) value -= 0.05;
   if (msg.includes('!')) value += 0.05;
   value = Math.max(-1, Math.min(1, value));
-  const label = value > 0.45 ? 'upbeat' : value > 0.15 ? 'warm'
+  // A recent sad/tired camera reading keeps him warm in chat even
+  // though the numeric value alone would read neutral.
+  const recentSoft = ['sad', 'tired'].includes(previous?.lastEmotion) &&
+    previous?.lastEmotionAt &&
+    Date.now() - Date.parse(previous.lastEmotionAt) < 30 * 60 * 1000;
+  const label = recentSoft ? 'warm'
+    : value > 0.45 ? 'upbeat' : value > 0.15 ? 'warm'
     : value < -0.35 ? 'serious' : value < -0.1 ? 'cheeky' : 'neutral';
-  return { value: Number(value.toFixed(3)), label, updated: new Date().toISOString() };
+  return { value: Number(value.toFixed(3)), label,
+    ...(previous?.lastEmotion ? { lastEmotion: previous.lastEmotion,
+      lastEmotionAt: previous.lastEmotionAt } : {}),
+    updated: new Date().toISOString() };
 }
 
 /* ---- fixed opinions: he defends these consistently ---- */
@@ -188,4 +197,21 @@ function humanize(reply, options = {}) {
   return out.trim();
 }
 
-module.exports = { humanize, updateMood, opinionFor, OPINIONS, callbackFrom };
+/* Camera emotion reading feeds his mood: seeing you happy lifts him,
+   seeing you sad/tired softens him, anger makes him careful/serious.
+   The reading is remembered on the mood so chat can acknowledge it. */
+function moodFromEmotion(previous, emotion, confidence = 0.5) {
+  const base = previous && Number.isFinite(previous.value) ? previous.value : 0.2;
+  const shifts = { happy: 0.35, surprised: 0.15, neutral: 0,
+    sad: -0.15, tired: -0.1, angry: -0.3 };
+  const value = Math.max(-1, Math.min(1,
+    base + (shifts[emotion] ?? 0) * Math.max(0.3, Math.min(1, confidence))));
+  const label = emotion === 'sad' || emotion === 'tired' ? 'warm'
+    : value > 0.45 ? 'upbeat' : value > 0.15 ? 'warm'
+    : value < -0.35 ? 'serious' : value < -0.1 ? 'cheeky' : 'neutral';
+  return { value: Number(value.toFixed(3)), label,
+    lastEmotion: emotion, lastEmotionAt: new Date().toISOString(),
+    updated: new Date().toISOString() };
+}
+
+module.exports = { humanize, updateMood, moodFromEmotion, opinionFor, OPINIONS, callbackFrom };

@@ -1430,3 +1430,19 @@ test('emotion reading scores clear expressions, weak signals stay neutral', () =
   assert.equal(readEmotion({ mouthCurve: 0.05, eyeOpen: 0.6 }).emotion, 'neutral');
   assert.match(readEmotion({ mouthCurve: 0.9 }).line, /look happy/);
 });
+
+test('camera emotion feeds persistent chat mood', async (t) => {
+  const { moodFromEmotion, updateMood } = require('../src/human');
+  const happy = moodFromEmotion(null, 'happy', 0.9);
+  assert.equal(happy.label, 'upbeat');
+  assert.equal(happy.lastEmotion, 'happy');
+  const sad = moodFromEmotion(null, 'sad', 0.9);
+  assert.equal(sad.label, 'warm'); // softens, does not mirror down
+  const after = updateMood(sad, 'hello there');
+  assert.equal(after.lastEmotion, 'sad'); // remembered across chat
+  const { base } = await startApp(t);
+  const r = await post(base, '/api/emotion',
+    { user_id: 'jj', metrics: { mouthCurve: 0.9, eyeOpen: 0.6 }, face_found: true });
+  assert.equal(r.json.emotion, 'happy');
+  assert.equal(r.json.mood, 'upbeat');
+});

@@ -897,9 +897,22 @@ function createApp(options = {}) {
       if (method === 'POST' && route === '/api/emotion') {
         const rawEmo = await readBody(req);
         let ebody = {};
-        try { ebody = JSON.parse(rawEmo.toString('utf8') || '{}'); } catch { /* empty */ }
+        try { ebody = JSON.parse(rawEmo.toString('utf8') || '{}'); }
+        catch { return sendJson(res, 400, { error: 'Invalid JSON.' }); }
         const result = readEmotion(ebody.metrics || {});
-        return sendJson(res, 200, { ...result, face_found: Boolean(ebody.face_found) });
+        // Feed the reading into his persistent mood for this person,
+        // so following replies actually soften/lift with what he saw.
+        let mood = null;
+        const euser = asString(ebody.user_id).trim();
+        if (euser) {
+          mood = human.moodFromEmotion(
+            await store.getMood(euser).catch(() => null),
+            result.emotion, result.confidence);
+          await store.saveMood(euser, mood).catch(() => {});
+        }
+        return sendJson(res, 200, { ...result,
+          face_found: Boolean(ebody.face_found),
+          mood: mood ? mood.label : null });
       }
       if (method === 'GET' && route === '/v1/models') {
         return sendJson(res, 200, {
@@ -1008,9 +1021,15 @@ function createApp(options = {}) {
           shard = shards.find((s) => !filter || s.toLowerCase().includes(filter)) || shards[0];
         }
         if (!shard) return sendJson(res, 404, { error: 'No shards found in dataset.' });
-        const result = await dataset.fetchShard(shard, {
-          maxImages: parseNumber(body.max_images, 500),
-        });
+        let result;
+        try {
+          result = await dataset.fetchShard(shard, {
+            maxImages: parseNumber(body.max_images, 500),
+          });
+        } catch (err) {
+          const status = /HTTP 404/.test(err.message) ? 404 : 502;
+          return sendJson(res, status, { error: err.message });
+        }
         return sendJson(res, 200, { ...result, stats: dataset.stats() });
       }
       if (method === 'GET' && route === '/train/datasets') {
@@ -1021,10 +1040,16 @@ function createApp(options = {}) {
         });
       }
       if (method === 'POST' && route === '/train/dataset') {
-        const result = await trainTextDataset(brain, asString(body.name), {
+        let result;
+        try {
+          result = await trainTextDataset(brain, asString(body.name), {
           rows: Math.min(parseNumber(body.rows, 500), 10000),
-          offset: Math.max(0, parseNumber(body.offset, 0)),
-        });
+            offset: Math.max(0, parseNumber(body.offset, 0)),
+          });
+        } catch (err) {
+          const status = /unknown/i.test(err.message) ? 400 : 502;
+          return sendJson(res, status, { error: err.message });
+        }
         return sendJson(res, 200, { ...result, brain: brain.stats() });
       }
       if (method === 'POST' && route === '/train/from_database') {
@@ -1101,7 +1126,7 @@ function createApp(options = {}) {
         const userId = asString(body.user_id).trim();
         if (!userId) return sendJson(res, 400, { error: 'Missing user_id.' });
         const saved = await store.saveDefaultPersonality(
-          userId, asString(body.system_prompt || body.system_p));
+          userId, asString(body.system_prompt || body.system_p || body.prompt));
         return sendJson(res, 200, { user_id: userId, default_personality: saved });
       }
       if (method === 'GET' && route === '/default_personality') {
