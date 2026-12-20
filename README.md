@@ -407,3 +407,13 @@ FLUX, out of memory, bad JSON). Chat clients get it in the normal
 messages (connection-string passwords, API keys, bearer tokens) are
 redacted before reporting. Background errors are logged with the same
 report instead of crashing the process.
+
+## Ambient mode
+
+`POST /ambient` for channel bots (Discord etc.): send every message as
+`{user_id, channel_id, message, is_bot, is_dm, mentions_jax, replies_to_jax}`.
+Returns `{respond, reason, learned, response}`. Jax replies only when
+addressed directly, referenced by name, or holding relevant knowledge;
+wrestling-topic chime-ins are limited by cooldown/hourly cap
+(`AMBIENT_SENSITIVITY`, `AMBIENT_COOLDOWN_MS`, `AMBIENT_HOURLY_CAP`).
+Facts from silent messages are still learned per author.

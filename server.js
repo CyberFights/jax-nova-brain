@@ -30,7 +30,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { loadConfig, bool } = require('./src/config');
-const { createBrain } = require('./src/brain');
+const { createBrain, extractUserFacts } = require('./src/brain');
 const { loadKnowledgeSources, proseFromEntry } = require('./src/sources');
 const { createQwenEngine } = require('./src/qwen');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
@@ -46,6 +46,7 @@ const { describeError, installProcessFailsafe } = require('./src/failsafe');
 const { createStore, SCOPES, personaScope } = require('./src/store');
 const voiceprint = require('./src/voiceprint');
 const { readEmotion } = require('./src/emotion');
+const { scoreAmbient } = require('./src/ambient');
 const engine = require('./src/engine');
 const personality = require('./src/personality');
 const { extractText, parseMultipart, DocumentError } = require('./src/documents');
@@ -95,6 +96,7 @@ function createApp(options = {}) {
     { fetchImpl: options.deps && options.deps.fetchImpl });
   // Questions Jax admitted he doesn't know, awaiting a yes to look up.
   const pendingResearch = new Map(); // userId -> { query, at }
+  const ambientState = new Map(); // channel -> { lastUnprompted, lastSpoke, hourCount, hourStart }
   const YES_FORM = { test: (t) => language.isYes(t) };
   const NO_FORM = { test: (t) => language.isNo(t) };
   const historyLimit = config.memory.historyLimit;
@@ -927,6 +929,81 @@ function createApp(options = {}) {
       const query = Object.fromEntries(url.searchParams);
       const merged = { ...query, ...body };
 
+      /* Ambient mode: bot sends every channel message; Jax replies
+         only when addressed/referenced/holding relevant knowledge,
+         but silently learns facts from all of them. */
+      if ((method === 'POST' || method === 'GET') && route === '/ambient') {
+        // GET + format=text is for BDFD (Bot Designer For Discord):
+        // plain-text reply, or empty body when Jax stays silent.
+        const abody = method === 'GET' ? query : body;
+        const userId = asString(abody.user_id).trim();
+        const message = asString(abody.message).trim();
+        if (!userId || !message) {
+          return sendJson(res, 400, { error: 'Missing user_id or message.' });
+        }
+        const channel = asString(abody.channel_id || abody.channel || 'default');
+        const now = Date.now();
+        const st = ambientState.get(channel) ||
+          { lastUnprompted: 0, lastSpoke: 0, hourCount: 0, hourStart: now };
+        if (now - st.hourStart > 3600000) { st.hourCount = 0; st.hourStart = now; }
+        const sensitivity = abody.sensitivity == null
+          ? Number(process.env.AMBIENT_SENSITIVITY || 0.5)
+          : Number(abody.sensitivity);
+        const decision = scoreAmbient({
+          message,
+          is_bot: Boolean(abody.is_bot),
+          is_dm: Boolean(abody.is_dm),
+          mentions_jax: Boolean(abody.mentions_jax),
+          replies_to_jax: Boolean(abody.replies_to_jax),
+          recently_spoke: now - st.lastSpoke < 5 * 60 * 1000,
+          knowledge_hits: brain.retrieve(message, [], 2),
+          sensitivity,
+        });
+        // Silent learning from every human message, reply or not.
+        let learned = false;
+        if (!abody.is_bot) {
+          try {
+            const facts = extractUserFacts(message);
+            if (Object.keys(facts).length) {
+              const known = await store.getChatPersonality(userId);
+              await store.saveChatPersonality(userId, { ...known, ...facts });
+              learned = true;
+            }
+          } catch { /* best effort */ }
+        }
+        const textMode = asString(abody.format) === 'text';
+        const silent = (reason) => textMode
+          ? (res.writeHead(200, { 'content-type': 'text/plain' }), res.end(''))
+          : sendJson(res, 200, { respond: false, reason, learned });
+        if (!decision.respond) {
+          ambientState.set(channel, st);
+          return silent(decision.reason);
+        }
+        if (decision.unprompted) {
+          const cooldownMs = Number(process.env.AMBIENT_COOLDOWN_MS || 180000);
+          const hourlyCap = Number(process.env.AMBIENT_HOURLY_CAP || 10);
+          if (now - st.lastUnprompted < cooldownMs) {
+            ambientState.set(channel, st);
+            return silent('cooldown');
+          }
+          if (st.hourCount >= hourlyCap) {
+            ambientState.set(channel, st);
+            return silent('hourly cap');
+          }
+          st.lastUnprompted = now; st.hourCount += 1;
+        }
+        st.lastSpoke = now;
+        ambientState.set(channel, st);
+        const r = await wrestlingChat({ ...abody, user_id: userId, message });
+        if (textMode) {
+          res.writeHead(200, { 'content-type': 'text/plain' });
+          return res.end(r.status === 200 && r.json.response ? r.json.response : '');
+        }
+        return sendJson(res, 200, { respond: r.status === 200,
+          reason: decision.reason, learned,
+          response: r.json && r.json.response ? r.json.response : null,
+          mood: r.json ? r.json.mood : null });
+      }
       if (method === 'POST' && (route === '/wrestling_chat' || route === '/chat')) {
         const r = await wrestlingChat(body);
         return sendJson(res, r.status, r.json);

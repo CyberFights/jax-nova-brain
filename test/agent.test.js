@@ -1446,3 +1446,32 @@ test('camera emotion feeds persistent chat mood', async (t) => {
   assert.equal(r.json.emotion, 'happy');
   assert.equal(r.json.mood, 'upbeat');
 });
+
+test('ambient mode: silent unless addressed, referenced, or relevant', async (t) => {
+  const { scoreAmbient } = require('../src/ambient');
+  assert.equal(scoreAmbient({ message: 'nice weather today' }).respond, false);
+  assert.equal(scoreAmbient({ message: 'Jax, what do you think?' }).reason, 'addressed directly');
+  assert.equal(scoreAmbient({ message: 'ask jax about that' }).reason, 'referenced by name');
+  assert.equal(scoreAmbient({ message: 'hi', is_bot: true }).respond, false);
+  assert.equal(scoreAmbient({ message: 'what is a suplex?',
+    knowledge_hits: [{ text: 'A suplex...', score: 2, source: 'built-in' }] }).reason,
+    'relevant knowledge');
+  assert.equal(scoreAmbient({ message: 'what is quantum tunnelling?',
+    knowledge_hits: [{ text: 'x', score: 0.1, source: 'built-in' }] }).respond, false);
+  const { base } = await startApp(t);
+  const silent = await post(base, '/ambient',
+    { user_id: 'roomie', channel_id: 'general', message: 'my name is Marco and I live in Toronto' });
+  assert.equal(silent.json.respond, false);
+  assert.equal(silent.json.learned, true); // learned silently
+  const direct = await post(base, '/ambient',
+    { user_id: 'roomie', channel_id: 'general', message: 'Jax, where do I live?' });
+  assert.equal(direct.json.respond, true);
+  assert.ok(direct.json.response);
+  const topic1 = await post(base, '/ambient',
+    { user_id: 'roomie', channel_id: 'general', message: 'that title match last night was wild' });
+  assert.equal(topic1.json.respond, true);
+  const topic2 = await post(base, '/ambient',
+    { user_id: 'roomie', channel_id: 'general', message: 'another wrestling match tonight' });
+  assert.equal(topic2.json.respond, false);
+  assert.equal(topic2.json.reason, 'cooldown');
+});
