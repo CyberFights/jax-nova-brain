@@ -45,6 +45,7 @@ const { createElevenLabs, sanitizeForSpeech } = require('./src/elevenlabs');
 const { describeError, installProcessFailsafe } = require('./src/failsafe');
 const { createStore, SCOPES, personaScope } = require('./src/store');
 const voiceprint = require('./src/voiceprint');
+const { readEmotion } = require('./src/emotion');
 const engine = require('./src/engine');
 const personality = require('./src/personality');
 const { extractText, parseMultipart, DocumentError } = require('./src/documents');
@@ -890,6 +891,15 @@ function createApp(options = {}) {
           return sendJson(res, 200, { deleted });
         }
         return sendJson(res, 404, { error: 'Not found.' });
+      }
+      /* Emotion reading: browser sends facial metrics only (the
+         camera frame never leaves the device); Jax reads the label. */
+      if (method === 'POST' && route === '/api/emotion') {
+        const rawEmo = await readBody(req);
+        let ebody = {};
+        try { ebody = JSON.parse(rawEmo.toString('utf8') || '{}'); } catch { /* empty */ }
+        const result = readEmotion(ebody.metrics || {});
+        return sendJson(res, 200, { ...result, face_found: Boolean(ebody.face_found) });
       }
       if (method === 'GET' && route === '/v1/models') {
         return sendJson(res, 200, {

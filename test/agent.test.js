@@ -1419,3 +1419,14 @@ test('voiceprint: enroll, recognise same voice, reject stranger, forget', async 
   // Silence is refused at capture, not enrolled as a voice.
   assert.throws(() => fingerprint(new Float32Array(16000), 16000), /too quiet/);
 });
+
+test('emotion reading scores clear expressions, weak signals stay neutral', () => {
+  const { readEmotion } = require('../src/emotion');
+  assert.equal(readEmotion({ mouthCurve: 0.9, eyeOpen: 0.6 }).emotion, 'happy');
+  assert.equal(readEmotion({ mouthCurve: -0.8, eyeOpen: 0.3 }).emotion, 'sad');
+  assert.equal(readEmotion({ browLower: 0.9, mouthCurve: -0.2 }).emotion, 'angry');
+  assert.equal(readEmotion({ browRaise: 0.9, mouthOpen: 0.8, eyeOpen: 0.95 }).emotion, 'surprised');
+  assert.equal(readEmotion({ eyeOpen: 0.15, mouthOpen: 0.6 }).emotion, 'tired');
+  assert.equal(readEmotion({ mouthCurve: 0.05, eyeOpen: 0.6 }).emotion, 'neutral');
+  assert.match(readEmotion({ mouthCurve: 0.9 }).line, /look happy/);
+});

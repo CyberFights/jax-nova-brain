@@ -9,6 +9,7 @@ import { Reactor } from './reactor.js';
 import { Hud } from './hud.js';
 import { Talker, Listener, MicMeter } from './audio.js';
 import { recordVoiceprint } from './voiceprint.js';
+import { readEmotionFromCamera } from './emotion.js';
 
 const $ = (s) => document.querySelector(s);
 const state = {
@@ -508,6 +509,27 @@ $('#voiceEnrollBtn').onclick = async () => {
     : `enroll failed: ${data.error || 'unknown'}`;
   log(`voice enrolled: ${name}`);
   refreshVoices();
+
+/* ---- emotion reading (own, on-device; only metrics are sent) ---- */
+let emotionBusy = false;
+$('#emotionBtn').onclick = async () => {
+  if (emotionBusy) return;
+  emotionBusy = true;
+  try {
+    $('#emotionStatus').textContent = 'camera on — look at it, reading…';
+    const { faceFound, metrics } = await readEmotionFromCamera($('#emotionVideo'));
+    const data = await apiJson('/api/emotion',
+      { user_id: state.user, metrics, face_found: faceFound });
+    $('#emotionStatus').textContent =
+      `${data.emotion} (${Math.round(data.confidence * 100)}%)${faceFound ? '' : ' — face not located, centred guide used'}`;
+    showUtterance('jax', data.line);
+    log(`emotion read: ${data.emotion}`);
+    if (state.speak) await talker.speak(data.line);
+  } catch (err) {
+    $('#emotionStatus').textContent = `emotion: ${err.message}`;
+  } finally { emotionBusy = false; }
+};
+
 };
 $('#voiceIdentifyBtn').onclick = async () => {
   const print = await voiceCapture(3, 'identifying');
