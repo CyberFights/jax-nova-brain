@@ -257,13 +257,12 @@ function createApp(options = {}) {
         });
         if (researchInfo.answer) {
           rawReply = researchInfo.verified
-            ? `${researchInfo.answer} (Cross-checked across ${researchInfo.supporting_domains} independent sources, ` +
-              `confidence ${Math.round(researchInfo.confidence * 100)}% — ` +
+            ? `Looked into it — ${researchInfo.answer} I cross-checked that across ` +
+              `${researchInfo.supporting_domains} sources, so I'm confident in it.` +
               `${researchInfo.saved_to_brain
-                ? 'saved to my brain.'
-                : 'but my learned-knowledge cap is full, so I could not save it; forget a dataset in the HUD to make room.'})`
-            : `${researchInfo.answer} (I found this but could not cross-verify it across independent sources, ` +
-              `so I have not saved it as fact.)`;
+                ? ' Saved it too, so I will remember next time.'
+                : ' My memory is full though, so I could not save it — forget a dataset in the HUD to make room.'}`
+            : `I found something, but I could not cross-check it, so take it with a grain of salt: ${researchInfo.answer}`;
           engineUsed = 'research';
         }
       } catch (err) {

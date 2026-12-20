@@ -769,14 +769,44 @@ function createBrain(options = {}) {
       return done("Plenty. Chat with me and I remember you. Battle me and I'll fight back with a real damage engine. Train me on documents and I learn them. Build a personality profile and I'll chat as that person. I run on my own brain, offline — try me.");
     }
 
+
+  // Stored knowledge (especially researched entries) carries filing
+  // labels like 'Verified research on "x":' — never read those aloud.
+  function cleanAnswer(text) {
+    let out = String(text || '')
+      .replace(/^\s*verified research on\s+"[^"]*"\s*:\s*/i, '')
+      .replace(/\s*\(sources?:[^)]*\)\s*$/i, '')
+      .trim();
+    // Drop near-duplicate sentences (research answers often repeat
+    // the same claim in two phrasings).
+    const seen = [];
+    out = out.split(/(?<=[.!?])\s+/).filter((s) => {
+      const words = new Set(s.toLowerCase().replace(/[^a-z0-9 ]/g, '').split(/\s+/).filter(Boolean));
+      const dup = seen.some((prev) => {
+        let shared = 0;
+        for (const w of words) if (prev.has(w)) shared++;
+        return words.size && shared / Math.min(words.size, prev.size) > 0.7;
+      });
+      if (!dup) seen.push(words);
+      return !dup;
+    }).join(' ');
+    return out.charAt(0).toUpperCase() + out.slice(1);
+  }
+
     // Questions: answer from knowledge
     if (isQuestion) {
       const hits = retrieve(text, extraKnowledge, 2);
       const strong = hits.filter((h) => h.overlap >= 2 || (h.overlap >= 1 && contentWords(text).length <= 2));
       if (strong.length) {
-        const answer = strong[0].text;
-        const second = strong[1] && strong[1].text !== answer && Math.random() < 0.5
-          ? ` ${strong[1].text}` : '';
+        const answer = cleanAnswer(strong[0].text);
+        const secondText = strong[1] ? cleanAnswer(strong[1].text) : '';
+        const secondWords = new Set(secondText.toLowerCase().split(/\W+/).filter(Boolean));
+        const answerWords = new Set(answer.toLowerCase().split(/\W+/).filter(Boolean));
+        let sharedWords = 0;
+        for (const w of secondWords) if (answerWords.has(w)) sharedWords++;
+        const second = secondText && secondText !== answer && Math.random() < 0.5 &&
+          !(secondWords.size && sharedWords / secondWords.size > 0.45)
+          ? ` ${secondText}` : '';
         const opener = persona ? '' : `${fresh(OPENERS)} `.trim();
         const followup = /\?\s*$/.test(answer + second) ? '' : ` ${fresh([
           'Want me to go deeper on that?', 'That help?', 'What made you ask?',

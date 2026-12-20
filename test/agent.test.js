@@ -1475,3 +1475,14 @@ test('ambient mode: silent unless addressed, referenced, or relevant', async (t)
   assert.equal(topic2.json.respond, false);
   assert.equal(topic2.json.reason, 'cooldown');
 });
+
+test('researched knowledge is spoken like a person, not a filing label', async (t) => {
+  const { base } = await startApp(t);
+  await post(base, '/train', { text:
+    'Verified research on "newest covid variant": A new COVID variant called PJ. A mutated COVID-19 variant named PJ.' });
+  const r = await post(base, '/chat',
+    { user_id: 'jj', message: 'Does anyone know what the newest Covid variant is?' });
+  assert.doesNotMatch(r.json.response, /Verified research/i);
+  assert.match(r.json.response, /PJ/);
+  assert.equal((r.json.response.match(/PJ/g) || []).length, 1);
+});
