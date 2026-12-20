@@ -412,6 +412,13 @@ report instead of crashing the process.
 
 `POST /ambient` for channel bots (Discord etc.): send every message as
 `{user_id, channel_id, message, is_bot, is_dm, mentions_jax, replies_to_jax}`.
+Discord @mentions arrive as raw `<@id>` tokens, not the name — pass
+`bot_id` (BDFD: `&bot_id=$botID` on the text-mode URL, or set
+`JAX_BOT_ID`) so an @Jax counts as addressed directly; mentions of
+other people are stripped before scoring. String flags from query
+strings (`mentions_jax=false`) are parsed as booleans, not truthy text.
+Text mode answers empty (silent) for image/sticker-only posts with no
+message text, and trims replies under Discord's 2000-char limit.
 Returns `{respond, reason, learned, response}`. Jax replies only when
 addressed directly, referenced by name, or holding relevant knowledge;
 wrestling-topic chime-ins are limited by cooldown/hourly cap

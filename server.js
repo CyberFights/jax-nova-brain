@@ -46,12 +46,16 @@ const { describeError, installProcessFailsafe } = require('./src/failsafe');
 const { createStore, SCOPES, personaScope } = require('./src/store');
 const voiceprint = require('./src/voiceprint');
 const { readEmotion } = require('./src/emotion');
-const { scoreAmbient } = require('./src/ambient');
+const { scoreAmbient, stripMentions } = require('./src/ambient');
 const engine = require('./src/engine');
 const personality = require('./src/personality');
 const { extractText, parseMultipart, DocumentError } = require('./src/documents');
 
 const asString = (v) => (v == null ? '' : String(v));
+/* Query strings arrive as text: Boolean('false') is true, so a BDFD
+   flag like mentions_jax=false would have meant "always reply". */
+const parseBool = (v) => v === true || v === 1 ||
+  /^(true|1|yes)$/i.test(asString(v).trim());
 const parseNumber = (v, fallback) => {
   const n = typeof v === 'number' ? v : Number(v);
   return Number.isFinite(n) ? n : fallback;
@@ -938,6 +942,14 @@ function createApp(options = {}) {
         const userId = asString(abody.user_id).trim();
         const message = asString(abody.message).trim();
         if (!userId || !message) {
+          /* BDFD forwards image/sticker-only posts with an empty
+             $message, and posts any non-empty $httpResult to the room —
+             a 400 JSON error would be spoken aloud. Text mode stays
+             silent instead. */
+          if (asString(abody.format) === 'text') {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            return res.end('');
+          }
           return sendJson(res, 400, { error: 'Missing user_id or message.' });
         }
         const channel = asString(abody.channel_id || abody.channel || 'default');
@@ -950,17 +962,18 @@ function createApp(options = {}) {
           : Number(abody.sensitivity);
         const decision = scoreAmbient({
           message,
-          is_bot: Boolean(abody.is_bot),
-          is_dm: Boolean(abody.is_dm),
-          mentions_jax: Boolean(abody.mentions_jax),
-          replies_to_jax: Boolean(abody.replies_to_jax),
+          bot_id: asString(abody.bot_id || process.env.JAX_BOT_ID || ''),
+          is_bot: parseBool(abody.is_bot),
+          is_dm: parseBool(abody.is_dm),
+          mentions_jax: parseBool(abody.mentions_jax),
+          replies_to_jax: parseBool(abody.replies_to_jax),
           recently_spoke: now - st.lastSpoke < 5 * 60 * 1000,
           knowledge_hits: brain.retrieve(message, [], 2),
           sensitivity,
         });
         // Silent learning from every human message, reply or not.
         let learned = false;
-        if (!abody.is_bot) {
+        if (!parseBool(abody.is_bot)) {
           try {
             const facts = extractUserFacts(message);
             if (Object.keys(facts).length) {
@@ -993,10 +1006,15 @@ function createApp(options = {}) {
         }
         st.lastSpoke = now;
         ambientState.set(channel, st);
-        const r = await wrestlingChat({ ...abody, user_id: userId, message });
+        const r = await wrestlingChat({ ...abody, user_id: userId,
+          message: stripMentions(message) || message });
         if (textMode) {
           res.writeHead(200, { 'content-type': 'text/plain' });
-          return res.end(r.status === 200 && r.json.response ? r.json.response : '');
+          let out = r.status === 200 && r.json.response ? r.json.response : '';
+          // Discord rejects messages over 2000 chars; BDFD would drop
+          // the reply entirely, so trim at a word boundary first.
+          if (out.length > 1900) out = out.slice(0, 1900).replace(/\s+\S*$/, '') + '…';
+          return res.end(out);
         }
         return sendJson(res, 200, { respond: r.status === 200,
           reason: decision.reason, learned,

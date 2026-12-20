@@ -1453,11 +1453,31 @@ test('ambient mode: silent unless addressed, referenced, or relevant', async (t)
   assert.equal(scoreAmbient({ message: 'Jax, what do you think?' }).reason, 'addressed directly');
   assert.equal(scoreAmbient({ message: 'ask jax about that' }).reason, 'referenced by name');
   assert.equal(scoreAmbient({ message: 'hi', is_bot: true }).respond, false);
+  // Discord @mention is a raw token, not the name: matching bot_id is
+  // a direct address; mentioning someone else is not.
+  assert.equal(scoreAmbient({ message: '<@123456789> what do you think?',
+    bot_id: '123456789' }).reason, 'addressed directly');
+  assert.equal(scoreAmbient({ message: '<@!123456789> hey',
+    bot_id: '123456789' }).respond, true);
+  assert.equal(scoreAmbient({ message: '<@999> nice weather today',
+    bot_id: '123456789' }).respond, false);
+  assert.equal(scoreAmbient({ message: '<@999> what is a suplex?',
+    bot_id: '123456789',
+    knowledge_hits: [{ text: 'A suplex...', score: 2, source: 'built-in' }] }).reason,
+    'relevant knowledge');
   assert.equal(scoreAmbient({ message: 'what is a suplex?',
     knowledge_hits: [{ text: 'A suplex...', score: 2, source: 'built-in' }] }).reason,
     'relevant knowledge');
   assert.equal(scoreAmbient({ message: 'what is quantum tunnelling?',
     knowledge_hits: [{ text: 'x', score: 0.1, source: 'built-in' }] }).respond, false);
+  // Everyday words are not wrestling talk: no unprompted chime-ins.
+  for (const m of ['hold on a sec', 'can you pin this message',
+    'these shoes match my shirt', 'my phone is on ring',
+    'champion effort everyone', 'use the promo code']) {
+    assert.equal(scoreAmbient({ message: m }).respond, false, m);
+  }
+  assert.equal(scoreAmbient({ message: 'that title match was wild' }).reason,
+    'his topic');
   const { base } = await startApp(t);
   const silent = await post(base, '/ambient',
     { user_id: 'roomie', channel_id: 'general', message: 'my name is Marco and I live in Toronto' });
@@ -1474,6 +1494,26 @@ test('ambient mode: silent unless addressed, referenced, or relevant', async (t)
     { user_id: 'roomie', channel_id: 'general', message: 'another wrestling match tonight' });
   assert.equal(topic2.json.respond, false);
   assert.equal(topic2.json.reason, 'cooldown');
+  // BDFD text mode: query flags are strings — 'false' must mean false,
+  // and an @Jax token with bot_id must answer.
+  const q = new URLSearchParams({ format: 'text', user_id: 'roomie',
+    channel_id: 'general', message: 'nice weather today',
+    mentions_jax: 'false', is_bot: 'false' });
+  const quiet = await (await fetch(`${base}/ambient?${q}`)).text();
+  assert.equal(quiet, '');
+  const q2 = new URLSearchParams({ format: 'text', user_id: 'roomie',
+    channel_id: 'general', bot_id: '123456789',
+    message: '<@123456789> where do I live?' });
+  const mentioned = await (await fetch(`${base}/ambient?${q2}`)).text();
+  assert.ok(mentioned.length > 0);
+  assert.doesNotMatch(mentioned, /<@123456789>/);
+  // Image/sticker-only posts reach BDFD with an empty $message; text
+  // mode must answer empty (silent), never a JSON error BDFD would post.
+  const q3 = new URLSearchParams({ format: 'text', user_id: 'roomie',
+    channel_id: 'general', message: '' });
+  const imgOnly = await fetch(`${base}/ambient?${q3}`);
+  assert.equal(imgOnly.status, 200);
+  assert.equal(await imgOnly.text(), '');
 });
 
 test('researched knowledge is spoken like a person, not a filing label', async (t) => {
