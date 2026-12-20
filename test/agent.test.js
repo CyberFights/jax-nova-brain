@@ -1384,6 +1384,18 @@ test('voiceprint: enroll, recognise same voice, reject stranger, forget', async 
     { user_id: 'jj', fingerprint: voice({ ...jeremy, seed: 7, noise: 0.05 }) });
   assert.equal(same.json.matched, true);
   assert.equal(same.json.name, 'Jeremy');
+  // The HUD switches the operator to the recognised name ('Jeremy'), so
+  // the next identify/list/enroll arrive under that name — they must
+  // still find the voices enrolled under 'jj', not an empty scope.
+  const afterSwitch = await post(base, '/api/voice/identify',
+    { user_id: 'Jeremy', fingerprint: voice({ ...jeremy, seed: 11, noise: 0.05 }) });
+  assert.equal(afterSwitch.json.matched, true);
+  assert.equal(afterSwitch.json.name, 'Jeremy');
+  const switchedList = await (await fetch(`${base}/api/voice/list?user_id=Jeremy`)).json();
+  assert.deepEqual(switchedList.voices.map((v) => v.name).sort(), ['Jeremy', 'Vesper']);
+  const strengthen = await post(base, '/api/voice/enroll',
+    { user_id: 'Jeremy', name: 'Jeremy', fingerprint: voice({ ...jeremy, seed: 13 }) });
+  assert.equal(strengthen.json.samples, 3);
   const other = await post(base, '/api/voice/identify',
     { user_id: 'jj', fingerprint: voice({ ...vesper, seed: 9 }) });
   assert.equal(other.json.name, 'Vesper');
@@ -1400,7 +1412,7 @@ test('voiceprint: enroll, recognise same voice, reject stranger, forget', async 
   assert.equal(bad.status, 400);
   const del = await fetch(`${base}/api/voice`, {
     method: 'DELETE', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user_id: 'jj', name: 'Vesper' }) });
+    body: JSON.stringify({ user_id: 'Jeremy', name: 'Vesper' }) });
   assert.equal((await del.json()).deleted, true);
   const after = await (await fetch(`${base}/api/voice/list?user_id=jj`)).json();
   assert.deepEqual(after.voices.map((v) => v.name), ['Jeremy']);

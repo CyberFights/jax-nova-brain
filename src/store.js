@@ -152,7 +152,7 @@ function withBehaviour(backend) {
 
     // ---- personality profiles (saved personas) ----
     // ---- voiceprints (speaker recognition, name-linked) ----
-    async saveVoiceprint(userId, name, vector) {
+    async saveVoiceprint(userId, name, vector, seedSamples = 1) {
       const { mergeVector } = require('./voiceprint');
       return mutate(userId, (user) => {
         if (!user.voiceprints) user.voiceprints = {};
@@ -164,7 +164,7 @@ function withBehaviour(backend) {
         const saved = existing
           ? { name: existing.name, vector: mergeVector(existing.vector, existing.samples, vector),
               samples: (existing.samples || 1) + 1, updated_at: new Date().toISOString() }
-          : { name: String(name).trim(), vector, samples: 1, updated_at: new Date().toISOString() };
+          : { name: String(name).trim(), vector, samples: Math.max(1, seedSamples | 0), updated_at: new Date().toISOString() };
         user.voiceprints[key] = saved;
         return { name: saved.name, samples: saved.samples };
       });

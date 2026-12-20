@@ -843,28 +843,50 @@ function createApp(options = {}) {
         try { vbody = JSON.parse(rawVoice.toString('utf8') || '{}'); } catch { /* empty */ }
         const vuser = asString(vbody.user_id || url.searchParams.get('user_id')).trim();
         if (!vuser) return sendJson(res, 400, { error: 'Missing user_id.' });
+        /* Voices live in one station-wide registry, NOT under the current
+           operator: identifying switches the operator to the recognised
+           name, so per-operator storage made the second identify look in
+           the new scope and find nobody. Legacy per-operator enrollments
+           migrate into the registry on first touch. */
+        const REGISTRY = '__voice_registry__';
+        const enrolledVoices = async () => {
+          let enrolled = await store.listVoiceprints(REGISTRY);
+          if (vuser !== REGISTRY) {
+            const known = new Set(enrolled.map((v) => v.name.trim().toLowerCase()));
+            for (const legacy of await store.listVoiceprints(vuser)) {
+              if (!known.has(legacy.name.trim().toLowerCase())) {
+                await store.saveVoiceprint(REGISTRY, legacy.name, legacy.vector, legacy.samples);
+              }
+              await store.deleteVoiceprint(vuser, legacy.name);
+            }
+            enrolled = await store.listVoiceprints(REGISTRY);
+          }
+          return enrolled;
+        };
         if (method === 'POST' && route === '/api/voice/enroll') {
           const name = asString(vbody.name).trim().slice(0, 48);
           if (!name) return sendJson(res, 400, { error: 'Missing name.' });
           if (!voiceprint.validVector(vbody.fingerprint)) {
             return sendJson(res, 400, { error: 'Bad fingerprint.' });
           }
+          await enrolledVoices(); // migrate any legacy enrollment first
           const saved = await store.saveVoiceprint(
-            vuser, name, voiceprint.normalize(vbody.fingerprint));
+            REGISTRY, name, voiceprint.normalize(vbody.fingerprint));
           return sendJson(res, 200, { enrolled: true, ...saved });
         }
         if (method === 'POST' && route === '/api/voice/identify') {
-          const enrolled = await store.listVoiceprints(vuser);
+          const enrolled = await enrolledVoices();
           return sendJson(res, 200, voiceprint.identify(vbody.fingerprint, enrolled));
         }
         if (method === 'GET' && route === '/api/voice/list') {
-          const enrolled = await store.listVoiceprints(vuser);
+          const enrolled = await enrolledVoices();
           return sendJson(res, 200, { voices: enrolled.map(
             ({ name, samples, updated_at }) => ({ name, samples, updated_at })) });
         }
         if (method === 'DELETE' && route === '/api/voice') {
           const name = asString(vbody.name || url.searchParams.get('name')).trim();
-          const deleted = name ? await store.deleteVoiceprint(vuser, name) : false;
+          await enrolledVoices();
+          const deleted = name ? await store.deleteVoiceprint(REGISTRY, name) : false;
           return sendJson(res, 200, { deleted });
         }
         return sendJson(res, 404, { error: 'Not found.' });
