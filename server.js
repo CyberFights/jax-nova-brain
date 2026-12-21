@@ -986,6 +986,7 @@ function createApp(options = {}) {
             }
           } catch { /* best effort */ }
         }
+        console.log(`[ambient] channel=${channel} respond=${decision.respond} reason=${decision.reason} bot_id=${abody.bot_id ? 'set' : 'missing'} len=${message.length}`);
         const textMode = asString(abody.format) === 'text';
         const silent = (reason) => textMode
           ? (res.writeHead(200, { 'content-type': 'text/plain' }), res.end(''))
