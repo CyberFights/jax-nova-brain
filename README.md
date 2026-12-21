@@ -430,7 +430,10 @@ Facts from silent messages are still learned per author.
 Set `TEACHER_ENABLED=true` and `WRESTLE_AI_URL` to your Wrestle-ai
 deployment. Ambient replies then come from Mistral while every
 message+reply pair trains the own brain under source
-`mistral-teacher` (forget it anytime via `/brain/forget_source` or the
+`mistral-teacher` — the prompt is kept for retrieval only (never spoken
+back, never trains his voice), so taught answers stay findable by the
+question that prompted them once the teacher is off. Forget it anytime
+via `/brain/forget_source` or the
 HUD). Silent messages never reach the teacher. If the teacher is off,
 unreachable, or slow, the own brain answers. `/health` reports
 `teacher.enabled`.

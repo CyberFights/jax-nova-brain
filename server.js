@@ -1015,7 +1015,8 @@ function createApp(options = {}) {
           const taught = await teacher.ask(userId, stripMentions(message) || message);
           if (taught) {
             try {
-              brain.trainMany([taught], 'mistral-teacher');
+              brain.trainPair(stripMentions(message) || message, taught,
+                'mistral-teacher');
               await store.storeMessage(userId, message, 'user', SCOPES.CHAT);
               await store.storeMessage(userId, taught, 'assistant', SCOPES.CHAT);
             } catch { /* learning is best effort, reply still goes out */ }

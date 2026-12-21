@@ -1531,8 +1531,10 @@ test('mistral teacher answers ambient and trains own brain', async (t) => {
   const calls = [];
   const fakeFetch = async (url, opts) => {
     calls.push({ url, body: JSON.parse(opts.body) });
+    // Deliberately shares no content words with the question: the
+    // pair (prompt + reply) must be what makes it findable solo.
     return { ok: true, json: async () => ({
-      response: 'The grappling hook is a classic for a reason, trust me.' }) };
+      response: 'Trust me, it is a classic for a reason and the crowd always pops for it.' }) };
   };
   const { base, brain } = await startApp(t,
     { TEACHER_ENABLED: 'true', WRESTLE_AI_URL: 'https://wrestle.example' },
@@ -1542,9 +1544,32 @@ test('mistral teacher answers ambient and trains own brain', async (t) => {
     { user_id: 'jj', channel_id: 'general', message: 'Jax, thoughts on grappling?' });
   assert.equal(r.json.respond, true);
   assert.equal(r.json.engine, 'mistral-teacher');
-  assert.match(r.json.response, /grappling hook/);
+  assert.match(r.json.response, /classic for a reason/);
   assert.equal(calls[0].url, 'https://wrestle.example/wrestling_chat');
   assert.ok(brain.stats().learned_knowledge > before); // pair trained
+  // Teacher off, same question: his own brain finds the taught answer
+  // via the saved prompt, and never echoes the prompt back.
+  // A taught reply ending in a question is still an answer solo.
+  brain.trainPair('Jax, thoughts on suplexes?',
+    'Nothing pops a crowd like a clean throw. Want the breakdown?',
+    'mistral-teacher');
+  assert.match(brain.respond({ message: 'Thoughts on suplexes?' }).text,
+    /clean throw/);
+  const solo = brain.respond({ message: 'Thoughts on grappling?' }).text;
+  assert.match(solo, /classic for a reason/);
+  assert.doesNotMatch(solo, /thoughts on grappling/i);
+  // Forget + re-teach back to the same learned count: the retrieval
+  // index must rebuild on the change, not only on a count change,
+  // or the newly taught pair stays unfindable solo.
+  await brain.forgetSource('mistral-teacher');
+  brain.trainPair('Zorblax quindles?',
+    'They only bloom under a violet moon in the hollow hills.',
+    'mistral-teacher');
+  brain.trainPair('Fenwick tallows?',
+    'They melt slower than any candle in the valley.',
+    'mistral-teacher');
+  assert.match(brain.respond({ message: 'Zorblax quindles?' }).text,
+    /violet moon/);
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.teacher.enabled, true);
   // Silent messages never reach the teacher.

@@ -155,6 +155,12 @@ function createBrain(options = {}) {
     conversations: 0,
     recentReplies: [],
   };
+  // Bumped on every learned-knowledge change so the retrieval index
+  // rebuilds even when the count returns to its previous value
+  // (forget a source, then re-teach back to the same count — a
+  // count-only check kept the stale index and the new pairs were
+  // unfindable solo).
+  let knowledgeVersion = 0;
 
   /* ---- Markov sentence generator ---- */
   function trainMarkov(text) {
@@ -227,7 +233,10 @@ function createBrain(options = {}) {
   });
   function applySaved(saved) {
     if (!saved) return;
-    if (Array.isArray(saved.learnedKnowledge)) state.learnedKnowledge = saved.learnedKnowledge;
+    if (Array.isArray(saved.learnedKnowledge)) {
+      state.learnedKnowledge = saved.learnedKnowledge;
+      knowledgeVersion += 1;
+    }
     mergeMarkov(saved.markov);
     state.trainedChars = saved.trainedChars || 0;
     state.conversations = saved.conversations || 0;
@@ -260,6 +269,7 @@ function createBrain(options = {}) {
         }
       }
     }
+    if (added) knowledgeVersion += 1;
     mergeMarkov(saved.markov);
     state.trainedChars = Math.max(state.trainedChars, saved.trainedChars || 0);
     state.conversations = Math.max(state.conversations, saved.conversations || 0);
@@ -341,17 +351,21 @@ function createBrain(options = {}) {
   // 50,000 learned sentences only scores entries sharing a query
   // word instead of scanning the whole brain on every message.
   let knowledgeIndex = null;
-  let indexedCount = -1;
+  let indexedVersion = -1;
   function learnedCandidates(queryWords) {
-    if (!knowledgeIndex || indexedCount !== state.learnedKnowledge.length) {
+    if (!knowledgeIndex || indexedVersion !== knowledgeVersion) {
       knowledgeIndex = new Map();
       state.learnedKnowledge.forEach((entry, i) => {
-        for (const w of new Set(contentWords(entry.text))) {
+        // Teacher pairs carry the prompt they answered: index it too,
+        // or a reply that never repeats the question's words ("Trust
+        // me, it's a classic…") can never be found by that question
+        // once the teacher is switched off.
+        for (const w of new Set(contentWords(`${entry.prompt || ''} ${entry.text}`))) {
           if (!knowledgeIndex.has(w)) knowledgeIndex.set(w, []);
           knowledgeIndex.get(w).push(i);
         }
       });
-      indexedCount = state.learnedKnowledge.length;
+      indexedVersion = knowledgeVersion;
     }
     const ids = new Set();
     for (const w of queryWords) {
@@ -374,7 +388,10 @@ function createBrain(options = {}) {
       // A recalled question is never an answer — without this, asking
       // the same question twice could retrieve your own earlier
       // question from memory and "answer" with it.
-      if (/\?\s*$/.test(entry.text.trim())) continue;
+      // Teacher pairs are answers even when Mistral ends on a
+      // conversational question ("...Want the basics?") — the
+      // question guard must not make those pairs unfindable solo.
+      if (!entry.prompt && /\?\s*$/.test(entry.text.trim())) continue;
       if (entry.text.trim().toLowerCase() === String(query).trim().toLowerCase()) continue;
       // Recalled conversation lines that are themselves questions
       // (with or without "?") are never answers — in Discord he was
@@ -383,7 +400,7 @@ function createBrain(options = {}) {
       if (entry.source === 'memory' &&
           /^\s*(?:(?:hey\s+)?jax(?:\s+nova)?[,!:\s]+)?(what|who|where|when|why|how|can|could|do|does|did|is|are|will|would|should)\b/i
             .test(entry.text.trim())) continue;
-      const entryWords = contentWords(entry.text);
+      const entryWords = contentWords(`${entry.prompt || ''} ${entry.text}`);
       if (!entryWords.length) continue;
       const entrySet = new Set(entryWords);
       let overlap = 0;
@@ -462,6 +479,7 @@ function createBrain(options = {}) {
       chars += clean.length;
     }
     state.trainedChars += chars;
+    if (added) knowledgeVersion += 1;
     if (chars) persist();
     return {
       sentences,
@@ -477,6 +495,36 @@ function createBrain(options = {}) {
     };
   }
 
+  /**
+   * Train one message+reply pair (Mistral teacher mode). The reply is
+   * stored whole as the answer, with the prompt kept on the entry for
+   * retrieval only — it is never spoken back and never trains the
+   * Markov voice, so other people's phrasing doesn't become Jax's.
+   * Training the reply alone (the first teacher build) left answers
+   * that don't repeat the question's words unfindable solo.
+   */
+  function trainPair(prompt, answer, source = 'mistral-teacher') {
+    const cleanPrompt = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    const cleanAnswer = String(answer || '').replace(/\s+/g, ' ').trim().slice(0, 1900);
+    if (!cleanPrompt || cleanAnswer.length < 3) {
+      return { added: 0, learned_knowledge: state.learnedKnowledge.length };
+    }
+    const dupe = state.learnedKnowledge.some((k) => k.source === source &&
+      (k.prompt || '').toLowerCase() === cleanPrompt.toLowerCase() &&
+      k.text.toLowerCase() === cleanAnswer.toLowerCase());
+    let added = 0;
+    if (!dupe && state.learnedKnowledge.length < KNOWLEDGE_CAP) {
+      state.learnedKnowledge.push({ text: cleanAnswer, prompt: cleanPrompt, source });
+      added = 1;
+    }
+    if (added) knowledgeVersion += 1;
+    trainMarkov(cleanAnswer);
+    state.trainedChars += cleanAnswer.length;
+    persist();
+    return { added, learned_knowledge: state.learnedKnowledge.length,
+      knowledge_cap: KNOWLEDGE_CAP };
+  }
+
   /** Forget learned knowledge from one source (e.g. dataset:oasst2)
    *  without wiping everything else. Markov voice transitions can't
    *  be un-trained per source; this removes the stored sentences. */
@@ -484,6 +532,7 @@ function createBrain(options = {}) {
     const before = state.learnedKnowledge.length;
     state.learnedKnowledge = state.learnedKnowledge.filter((k) => k.source !== source);
     const removed = before - state.learnedKnowledge.length;
+    if (removed) knowledgeVersion += 1;
     if (removed) await persist();
     return { source, removed, ...stats() };
   }
@@ -505,6 +554,7 @@ function createBrain(options = {}) {
 
   async function resetLearned() {
     state.learnedKnowledge = [];
+    knowledgeVersion += 1;
     state.trainedChars = 0;
     state.conversations = 0;
     state.markov = {};
@@ -1007,6 +1057,7 @@ function createBrain(options = {}) {
     stream,
     train,
     trainMany,
+    trainPair,
     setExternalKnowledge(entries) { state.externalKnowledge = Array.isArray(entries) ? entries : []; },
     // Top knowledge entries for a message (built-in + learned + database),
     // used to ground the optional Qwen engine in Jax Nova's own knowledge.
