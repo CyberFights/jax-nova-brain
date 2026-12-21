@@ -1013,7 +1013,32 @@ function createApp(options = {}) {
         // Teacher mode: Mistral answers, the pair trains the own
         // brain (tagged for one-click forget), own brain is fallback.
         if (teacher.status().enabled) {
-          const taught = await teacher.ask(userId, stripMentions(message) || message);
+          const t0 = Date.now();
+          // Merged wrestle_chat context, read in parallel so the
+          // direct Mistral call carries memory like Wrestle-ai did.
+          const cleanMsg = stripMentions(message) || message;
+          let tContext = {};
+          try {
+            const [history, facts, personality, chatEntries, battleEntries, ugcwEntries, savedPrompt] =
+              await Promise.all([
+                store.getLastMessages(userId, historyLimit, SCOPES.CHAT),
+                store.getFacts(userId, SCOPES.CHAT),
+                store.getChatPersonality(userId),
+                store.getMemoryEntries(userId, SCOPES.CHAT),
+                store.getMemoryEntries(userId, SCOPES.BATTLE),
+                store.getMemoryEntries(userId, SCOPES.UGCW),
+                store.getDefaultPersonality(userId).catch(() => ''),
+              ]);
+            const recalled = engine.selectMemories(cleanMsg, [
+              { scope: SCOPES.CHAT, entries: chatEntries.filter((e) => e !== `[user] ${cleanMsg}` && e !== cleanMsg) },
+              { scope: SCOPES.BATTLE, entries: battleEntries },
+              { scope: SCOPES.UGCW, entries: ugcwEntries },
+            ]).map((r) => r.text);
+            tContext = { history, facts, personality, recalled,
+              systemPrompt: savedPrompt || config.defaultSystemPrompt || '' };
+          } catch { /* context is best effort */ }
+          const taught = await teacher.ask(userId, cleanMsg, tContext);
+          console.log(`[ambient] teacher ${taught ? 'answered' : 'no answer'} in ${Date.now() - t0}ms`);
           if (taught) {
             try {
               brain.trainPair(stripMentions(message) || message, taught,

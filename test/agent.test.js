@@ -1578,3 +1578,26 @@ test('mistral teacher answers ambient and trains own brain', async (t) => {
   assert.equal(silent.json.respond, false);
   assert.equal(calls.length, 1);
 });
+
+test('teacher direct mistral merged wrestle_chat', async (t) => {
+  const calls = [];
+  const fakeFetch = async (url, opts) => {
+    calls.push({ url, headers: opts.headers, body: JSON.parse(opts.body) });
+    return { ok: true, json: async () => ({
+      choices: [{ message: { content: 'Yeah, direct and quick — no middle hop.' } }] }) };
+  };
+  const { base } = await startApp(t,
+    { TEACHER_ENABLED: 'true', MISTRAL_API_KEY: 'test-key' },
+    { fetchImpl: fakeFetch });
+  const r = await post(base, '/ambient',
+    { user_id: 'jj', channel_id: 'general', message: 'Jax, you there?' });
+  assert.equal(r.json.engine, 'mistral-teacher');
+  assert.match(r.json.response, /direct and quick/);
+  assert.equal(calls[0].url, 'https://api.mistral.ai/v1/chat/completions');
+  assert.equal(calls[0].body.model, 'mistral-large-2512');
+  assert.equal(calls[0].body.max_tokens, 250);
+  assert.match(calls[0].body.messages[0].content, /How I actually talk/);
+  assert.equal(calls[0].body.messages.at(-1).content, 'Jax, you there?');
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.teacher.mode, 'direct-mistral');
+});

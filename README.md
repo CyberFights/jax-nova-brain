@@ -427,8 +427,11 @@ Facts from silent messages are still learned per author.
 
 ## Mistral teacher mode
 
-Set `TEACHER_ENABLED=true` and `WRESTLE_AI_URL` to your Wrestle-ai
-deployment. Ambient replies then come from Mistral while every
+Set `TEACHER_ENABLED=true` and `MISTRAL_API_KEY` (the same key
+Wrestle-ai uses) — wrestle_chat is merged in, so he calls Mistral
+directly with the same prompt, memory recall and sampling, skipping
+the Wrestle-ai hop for faster replies. `WRESTLE_AI_URL` remains as
+fallback when no key is set. Ambient replies then come from Mistral while every
 message+reply pair trains the own brain under source
 `mistral-teacher` — the prompt is kept for retrieval only (never spoken
 back, never trains his voice), so taught answers stay findable by the

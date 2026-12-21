@@ -49,7 +49,11 @@ function loadConfig(env = process.env) {
       enabled: bool(env.TEACHER_ENABLED, false),
       url: env.WRESTLE_AI_URL || env.TEACHER_URL || '',
       apiKey: env.TEACHER_API_KEY || '',
-      timeoutMs: int(env.TEACHER_TIMEOUT_MS, 20000),
+      timeoutMs: int(env.TEACHER_TIMEOUT_MS, 9000),
+      // Merged wrestle_chat: direct Mistral when the key is set
+      // (same key Wrestle-ai uses), Wrestle-ai hop otherwise.
+      mistralApiKey: env.MISTRAL_API_KEY || '',
+      mistralModel: env.MISTRAL_MODEL || '',
     },
     // Optional photo engine (FLUX.1-schnell local, off by default).
     dataset: {
