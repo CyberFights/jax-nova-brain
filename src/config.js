@@ -115,6 +115,14 @@ function loadConfig(env = process.env) {
       mongoDb: env.MONGO_DB_NAME || env.MONGODB_DB || '', // '' = db in URL, else wrestling_bot (Wrestle-ai paths)
     },
 
+    autonomy: {
+      enabled: bool(env.AUTONOMY_ENABLED, true),
+      intervalMs: int(env.AUTONOMY_INTERVAL_MS, 6 * 3600000),
+      dailyCap: int(env.AUTONOMY_DAILY_CAP, 4),
+      webhookUrl: env.DISCORD_WEBHOOK_URL || '',
+      rapidApiKey: env.RAPIDAPI_KEY || '',
+      topics: (env.AUTONOMY_TOPICS || '').split(',').map((t) => t.trim()).filter(Boolean),
+    },
     humanizeDefault: bool(env.RESPONSE_HUMANIZER_ENABLED, true),
   };
 }

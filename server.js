@@ -34,6 +34,7 @@ const { createBrain, extractUserFacts } = require('./src/brain');
 const { loadKnowledgeSources, proseFromEntry } = require('./src/sources');
 const { createQwenEngine } = require('./src/qwen');
 const { createTeacher } = require('./src/teacher');
+const { createAutonomy } = require('./src/autonomy');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
 const { DatasetLibrary } = require('./src/dataset');
@@ -96,6 +97,9 @@ function createApp(options = {}) {
   const store = options.store || createStore(config.memory);
   const qwen = options.qwen || createQwenEngine(config.qwen, options.deps || {});
   const teacher = options.teacher || createTeacher(config.teacher, options.deps || {});
+  const autonomy = options.autonomy || createAutonomy(config.autonomy || {},
+    { store, brain, teacher, trainFromInternet,
+      fetchImpl: options.deps && options.deps.fetchImpl });
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
   const eleven = options.eleven || createElevenLabs(config.eleven || {},
@@ -756,6 +760,7 @@ function createApp(options = {}) {
         memory_backend: store.backend,
         qwen: qwen.status(),
         teacher: teacher.status(),
+        autonomy: await autonomy.status().catch(() => ({ enabled: false })),
         photo: photo.status(),
         // Lets JJ verify DEEPL_API_KEY registered in Railway without
         // exposing the key itself.
@@ -1299,6 +1304,32 @@ function createApp(options = {}) {
         return sendJson(res, 200, { deleted: true });
       }
       /* internet research with cross-reference verification */
+      if (method === 'GET' && route === '/autonomy') {
+        return sendJson(res, 200, await autonomy.status());
+      }
+      if (method === 'POST' && route === '/autonomy/topic') {
+        if (!asString(body.topic).trim()) return sendJson(res, 400, { error: 'Missing topic.' });
+        await autonomy.addTopic(body.topic);
+        return sendJson(res, 200, await autonomy.status());
+      }
+      if (method === 'POST' && route === '/autonomy/project') {
+        if (!asString(body.title).trim()) return sendJson(res, 400, { error: 'Missing title.' });
+        const project = await autonomy.addProject(body.title, body.goal, body.steps);
+        return sendJson(res, 200, { project });
+      }
+      if (method === 'POST' && route === '/autonomy/project/status') {
+        const project = await autonomy.setProjectStatus(asString(body.id), asString(body.status));
+        if (!project) return sendJson(res, 404, { error: 'No such project.' });
+        return sendJson(res, 200, { project });
+      }
+      if (method === 'GET' && route === '/autonomy/projects') {
+        const state = await autonomy.load();
+        return sendJson(res, 200, { projects: state.projects, log: state.log.slice(-20) });
+      }
+      if (method === 'POST' && route === '/autonomy/run') {
+        const result = await autonomy.runOnce(true);
+        return sendJson(res, 200, { ran: result.ran, summary: result.summary || result.reason });
+      }
       if (method === 'POST' && route === '/research') {
         if (!config.research.enabled) return sendJson(res, 403, { error: 'Research is disabled.' });
         const query = asString(body.query || body.message).trim();
@@ -1502,7 +1533,7 @@ function createApp(options = {}) {
   server.keepAliveTimeout = 61000;
   server.headersTimeout = 62000;
 
-  return { server, config, brain, store, qwen, photo, refreshKnowledge, knowledgeState };
+  return { server, config, brain, store, qwen, photo, autonomy, refreshKnowledge, knowledgeState };
 }
 
 if (require.main === module) {
@@ -1518,6 +1549,9 @@ if (require.main === module) {
       app.qwen.init().then((st) => {
         if (st.enabled) console.log(`Qwen engine: ${st.ready ? 'ready' : `unavailable (${st.error})`}`);
       });
+      for (const topic of app.config.autonomy.topics) await app.autonomy.addTopic(topic);
+      setInterval(() => { app.autonomy.runOnce().catch((e) =>
+        console.warn(`Autonomy run failed: ${e.message}`)); }, 60000).unref();
       if (app.knowledgeState.enabled && app.config.knowledge.refreshMs > 0) {
         setInterval(() => { app.refreshKnowledge(); }, app.config.knowledge.refreshMs).unref();
       }

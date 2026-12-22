@@ -440,3 +440,21 @@ via `/brain/forget_source` or the
 HUD). Silent messages never reach the teacher. If the teacher is off,
 unreachable, or slow, the own brain answers. `/health` reports
 `teacher.enabled`.
+
+
+## Autonomous work
+
+Jax can work on his own between conversations. Every
+`AUTONOMY_INTERVAL_MS` (default 6 hours, max `AUTONOMY_DAILY_CAP`
+cycles/day, default 4) he researches the next topic from his list
+(Google-first internet training into his own brain) and continues
+the first active project by one step. Drafting uses the Mistral
+teacher while it is on; otherwise he researches the step and trains
+on it. Nothing posts publicly by itself: results land in the HUD
+Autonomous work panel and the server log, and optionally in Discord
+if `DISCORD_WEBHOOK_URL` is set. Add topics/projects in the HUD or
+via `POST /autonomy/topic`, `POST /autonomy/project`,
+`GET /autonomy`, `GET /autonomy/projects`, `POST /autonomy/run`
+(run one cycle now), `POST /autonomy/project/status`
+(active/paused/done). `AUTONOMY_ENABLED=false` turns the schedule
+off. Seed topics with `AUTONOMY_TOPICS=topic one,topic two`.

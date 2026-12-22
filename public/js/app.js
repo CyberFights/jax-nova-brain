@@ -389,6 +389,38 @@ async function refreshStats() {
   } catch { $('#brainStats').textContent = 'locked'; return false; }
 }
 $('#aiStatsBtn').onclick = refreshStats;
+async function refreshAutonomy() {
+  try {
+    const data = await (await api('/autonomy')).json();
+    $('#autoStatus').textContent =
+      `enabled: ${data.enabled}  every ${Math.round(data.interval_ms / 3600000)}h  cap ${data.daily_cap}/day\n` +
+      `topics: ${data.topics.join(', ') || 'none'}\n` +
+      data.projects.map((p) => `${p.title} [${p.status}] ${p.steps_done}/${p.steps_total} steps`).join('\n') +
+      (data.log.length ? `\nlast: ${data.log[data.log.length - 1].summary}` : '');
+  } catch { $('#autoStatus').textContent = 'locked'; }
+}
+$('#autoTopicBtn').onclick = async () => {
+  const topic = $('#autoTopic').value.trim(); if (!topic) return;
+  try { await apiJson('/autonomy/topic', { topic }); $('#autoTopic').value = ''; refreshAutonomy(); }
+  catch (err) { panelError(err); }
+};
+$('#autoProjectBtn').onclick = async () => {
+  const title = $('#autoProject').value.trim(); if (!title) return;
+  try {
+    await apiJson('/autonomy/project', { title, goal: $('#autoGoal').value.trim() });
+    $('#autoProject').value = ''; $('#autoGoal').value = ''; refreshAutonomy();
+    displayCard('Project', `<p>Jax took on: ${esc(title)}. He works one step per cycle.</p>`);
+  } catch (err) { panelError(err); }
+};
+$('#autoRunBtn').onclick = async () => {
+  try {
+    $('#autoStatus').textContent = 'working…';
+    const data = await apiJson('/autonomy/run', {});
+    displayCard('Autonomous work', `<p>${esc(data.summary || 'done')}</p>`);
+    refreshAutonomy(); refreshStats();
+  } catch (err) { panelError(err); }
+};
+refreshAutonomy();
 $('#aiTrainDatasetBtn').onclick = async () => {
   const name = $('#aiDatasetName').value;
   if (name === 'mcf') { $('#aiTrainDbBtn').click(); return; }

@@ -1635,3 +1635,45 @@ test('teacher direct mistral merged wrestle_chat', async (t) => {
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.teacher.mode, 'direct-mistral');
 });
+
+test('autonomy researches topics and continues projects', async (t) => {
+  const { createAutonomy } = require('../src/autonomy');
+  const store = memoryStore(); await store.init();
+  const trained = [];
+  const autonomy = createAutonomy({ enabled: true, intervalMs: 60000, dailyCap: 4 }, {
+    store, brain: {},
+    teacher: { ask: async () => 'Drafted the opening scene in the ruins.' },
+    trainFromInternet: async (brain, topic) => {
+      trained.push(topic);
+      return { added: 12, pages_read: 4, sources: [{ domain: 'example.com' }] };
+    },
+  });
+  await autonomy.addTopic('wrestling holds');
+  const project = await autonomy.addProject('UGCW chapter', 'Write chapter one',
+    ['Draft the opening scene', 'Write the match']);
+  const first = await autonomy.runOnce(true);
+  assert.equal(first.ran, true);
+  assert.deepEqual(trained, ['wrestling holds']);
+  assert.match(first.summary, /researched "wrestling holds": \+12/);
+  assert.match(first.summary, /finished step "Draft the opening scene"/);
+  const state = await autonomy.load();
+  assert.equal(state.projects[0].steps[0].status, 'done');
+  assert.match(state.projects[0].steps[0].output, /Drafted the opening/);
+  assert.equal(state.projects[0].status, 'active');
+  const second = await autonomy.runOnce(true);
+  assert.match(second.summary, /project complete/);
+  assert.equal((await autonomy.load()).projects[0].status, 'done');
+  // Not due again without force; daily cap respected.
+  assert.equal((await autonomy.runOnce()).ran, false);
+  assert.ok(project.id);
+
+  const { base } = await startApp(t);
+  const status = await (await fetch(base + '/autonomy')).json();
+  assert.equal(status.enabled, true);
+  const bad = await post(base, '/autonomy/project', {});
+  assert.equal(bad.status, 400);
+  const made = await post(base, '/autonomy/project',
+    { title: 'Song', goal: 'Pick a style', steps: ['Research styles'] });
+  assert.equal(made.status, 200);
+  assert.equal(made.json.project.steps.length, 1);
+});
