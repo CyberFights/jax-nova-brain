@@ -969,7 +969,9 @@ function createApp(options = {}) {
           is_bot: parseBool(abody.is_bot),
           is_dm: parseBool(abody.is_dm),
           mentions_jax: parseBool(abody.mentions_jax),
-          replies_to_jax: parseBool(abody.replies_to_jax),
+          replies_to_jax: parseBool(abody.replies_to_jax) ||
+            (asString(abody.replied_to_id) !== '' &&
+             asString(abody.replied_to_id) === asString(abody.bot_id || process.env.JAX_BOT_ID || '')),
           recently_spoke: now - st.lastSpoke < 5 * 60 * 1000,
           knowledge_hits: brain.retrieve(message, [], 2),
           sensitivity,
