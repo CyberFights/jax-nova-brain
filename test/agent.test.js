@@ -1516,6 +1516,40 @@ test('ambient mode: silent unless addressed, referenced, or relevant', async (t)
   assert.equal(await imgOnly.text(), '');
 });
 
+test('ambient auth rejections are logged, so silence is diagnosable', async (t) => {
+  const { base } = await startApp(t, { AGENT_API_KEY: 'test-key' });
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  t.after(() => { console.log = origLog; });
+  const q = new URLSearchParams({ format: 'text', user_id: 'roomie',
+    channel_id: 'secret', bot_id: '123456789', message: 'Jax you there' });
+  // Wrong key: 401, and the log line proves the call arrived.
+  const wrong = await fetch(`${base}/ambient?${q}`,
+    { headers: { authorization: 'Bearer wrong-key' } });
+  assert.equal(wrong.status, 401);
+  assert.ok(logs.some((l) => /\[ambient\] rejected 401 auth_header=present channel=secret/.test(l)), logs.join('\n'));
+  assert.ok(!logs.some((l) => l.includes('wrong-key')), 'key must never be logged');
+  // No header at all: also logged, as missing.
+  const none = await fetch(`${base}/ambient?${q}`);
+  assert.equal(none.status, 401);
+  assert.ok(logs.some((l) => /\[ambient\] rejected 401 auth_header=missing/.test(l)), logs.join('\n'));
+  // Right key: reaches the decision log as before.
+  const right = await fetch(`${base}/ambient?${q}`,
+    { headers: { authorization: 'Bearer test-key' } });
+  assert.equal(right.status, 200);
+  assert.ok((await right.text()).length > 0);
+  assert.ok(logs.some((l) => /\[ambient\] channel=secret respond=true/.test(l)), logs.join('\n'));
+  // Empty (image-only) message: silent reply, but no longer invisible.
+  const qEmpty = new URLSearchParams({ format: 'text', user_id: 'roomie',
+    channel_id: 'secret', message: '' });
+  const empty = await fetch(`${base}/ambient?${qEmpty}`,
+    { headers: { authorization: 'Bearer test-key' } });
+  assert.equal(empty.status, 200);
+  assert.equal(await empty.text(), '');
+  assert.ok(logs.some((l) => /\[ambient\] empty message/.test(l)), logs.join('\n'));
+});
+
 test('researched knowledge is spoken like a person, not a filing label', async (t) => {
   const { base } = await startApp(t);
   await post(base, '/train', { text:

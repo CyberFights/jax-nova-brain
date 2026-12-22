@@ -781,7 +781,17 @@ function createApp(options = {}) {
       });
     }
 
-    if (!authorized(req)) return sendJson(res, 401, { error: 'Unauthorized.' });
+    if (!authorized(req)) {
+      // An ambient 401 used to leave no trace at all, so "no [ambient]
+      // lines in the logs" could not tell "BDFD never sent it" apart
+      // from "every message arrived and was rejected". Log the
+      // rejection (never the key itself) so the logs settle it.
+      if (route === '/ambient') {
+        const clean = (v) => String(v || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'unknown';
+        console.log(`[ambient] rejected 401 auth_header=${req.headers.authorization ? 'present' : 'missing'} channel=${clean(url.searchParams.get('channel_id'))} format=${clean(url.searchParams.get('format'))}`);
+      }
+      return sendJson(res, 401, { error: 'Unauthorized.' });
+    }
 
     try {
       if (method === 'GET' && route === '/api/capabilities') {
@@ -950,6 +960,7 @@ function createApp(options = {}) {
              a 400 JSON error would be spoken aloud. Text mode stays
              silent instead. */
           if (asString(abody.format) === 'text') {
+            console.log(`[ambient] empty message, staying silent channel=${asString(abody.channel_id || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'unknown'}`);
             res.writeHead(200, { 'content-type': 'text/plain' });
             return res.end('');
           }
