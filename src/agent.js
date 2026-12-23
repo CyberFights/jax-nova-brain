@@ -139,19 +139,31 @@ function createAgent(config = {}, deps = {}) {
       // Planning prompts are long; the 9s ambient deadline starved
       // them and every job fell back to research-only. Give the
       // planner 45s and one retry with a shorter prompt.
-      plan = parsePlan(await teacher.ask('__agent__', prompt, { timeoutMs: 45000 }));
+      plan = parsePlan(await teacher.ask('__agent__', prompt, { timeoutMs: 45000, planner: true }));
       if (!plan) {
         plan = parsePlan(await teacher.ask('__agent__',
           `Goal: ${job.goal}\nDone so far: ${history || 'nothing'}\n` +
           'Reply ONLY JSON: {"tool":"web_research|file_list|file_read|file_write|code_run|done","args":{},"reason":"why"}',
-          { timeoutMs: 45000 }));
+          { timeoutMs: 45000, planner: true }));
       }
     }
     if (!plan) {
-      // No planner available: research the goal, report honestly.
-      plan = job.steps.length
-        ? { tool: 'done', args: { summary: 'Researched the goal; no planner (teacher) available for further steps.' } }
-        : { tool: 'web_research', args: { topic: job.goal }, reason: 'no planner, research first' };
+      // No planner reply: still finish the common research->file
+      // shape deterministically instead of stopping after research.
+      const researched = job.steps.some((x) => x.tool === 'web_research');
+      const wrote = job.steps.some((x) => x.tool === 'file_write');
+      if (!job.steps.length) {
+        plan = { tool: 'web_research', args: { topic: job.goal }, reason: 'no planner, research first' };
+      } else if (researched && !wrote && /\b(write|summary|file|save)\b/i.test(job.goal)) {
+        plan = { tool: 'file_write',
+          args: { path: 'summary.txt',
+            content: `Goal: ${job.goal}\n\n${history}\n` },
+          reason: 'planner unavailable; writing the research summary file' };
+      } else {
+        plan = { tool: 'done', args: { summary: wrote
+          ? 'Wrote the summary file from the research.'
+          : 'Researched the goal; no planner (teacher) available for further steps.' } };
+      }
     }
     if (plan.tool === 'done') {
       job.status = 'done';

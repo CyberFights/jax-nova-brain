@@ -1848,3 +1848,39 @@ test('agent job runs automatically until approval gate, then resumes', async (t)
   assert.equal(r2.job.status, 'done');
   assert.equal(fs.readFileSync(path.join(workspace, 'summary.txt'), 'utf8'), 'done researching');
 });
+
+test('planner calls bypass the chat personality so replies stay JSON', async (t) => {
+  const { createTeacher } = require('../src/teacher');
+  let sent = null;
+  const teacher = createTeacher(
+    { enabled: true, mistralApiKey: 'test-key', timeoutMs: 9000 },
+    { fetchImpl: async (url, opts) => {
+        sent = JSON.parse(opts.body);
+        return { ok: true, status: 200,
+          json: async () => ({ choices: [{ message: { content: '{"tool":"done","args":{}}' } }] }) };
+      } });
+  const reply = await teacher.ask('__agent__', 'plan this', { planner: true, timeoutMs: 45000 });
+  assert.equal(reply, '{"tool":"done","args":{}}');
+  assert.match(sent.messages[0].content, /ONLY one JSON object/);
+  assert.doesNotMatch(sent.messages[0].content, /Jax Nova/);
+});
+
+test('no planner reply still finishes research-then-write goals', async (t) => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createAgent } = require('../src/agent');
+  const store = memoryStore(); await store.init();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-agent-fallback-'));
+  const agent = createAgent({ workspace, maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async () => 'Yeah, totally, storms are wild lately.' },
+    trainFromInternet: async () => ({ added: 5, pages_read: 3, sources: [] }),
+  });
+  const job = await agent.addGoal('research extreme weather and write a summary file');
+  const r = await agent.runJob(job.id);
+  assert.equal(r.waiting_approval, true);
+  assert.equal(r.job.pending.tool, 'file_write');
+  await agent.decide(job.id, true);
+  const r2 = await agent.runJob(job.id);
+  assert.equal(r2.job.status, 'done');
+  assert.match(fs.readFileSync(path.join(workspace, 'summary.txt'), 'utf8'), /extreme weather/);
+});

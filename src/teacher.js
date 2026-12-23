@@ -37,7 +37,9 @@ function createTeacher(config = {}, deps = {}) {
   const enabled = Boolean(config.enabled && (direct || config.url));
 
   async function askDirect(userId, message, context = {}) {
-    const system = (context.systemPrompt || DEFAULT_PERSONALITY) + HUMAN_TALK;
+    const system = context.planner
+      ? 'You are a planning engine. Reply with ONLY one JSON object, no prose, no code fences.'
+      : (context.systemPrompt || DEFAULT_PERSONALITY) + HUMAN_TALK;
     const messages = [{ role: 'system', content: system }];
     if (context.facts) {
       messages.push({ role: 'system', content: `Memory: ${context.facts}` });
