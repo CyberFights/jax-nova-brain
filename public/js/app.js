@@ -5,7 +5,7 @@
  * battle/UGCW modes, personas, training, cross-verified research,
  * image generation with reference/character/NSFW, default personality.
  */
-import { Reactor } from './reactor.js';
+import { Reactor } from './reactor.js?v=20261223i';
 import { Hud } from './hud.js';
 import { Talker, Listener, MicMeter } from './audio.js';
 import { recordVoiceprint } from './voiceprint.js';

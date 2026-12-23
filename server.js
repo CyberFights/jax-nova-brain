@@ -743,12 +743,13 @@ function createApp(options = {}) {
       }
     }
     // Public static HUD assets (css/js), traversal-safe.
-    if (method === 'GET' && /^\/(css|js)\/[a-z0-9._-]+$/i.test(route)) {
+    if (method === 'GET' && /^\/(css|js|img)\/[a-z0-9._-]+$/i.test(route)) {
       const filePath = path.join(__dirname, 'public', route);
       try {
         const content = await fs.promises.readFile(filePath);
         return sendBuffer(res, 200, content,
-          route.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
+          route.endsWith('.css') ? 'text/css; charset=utf-8'
+          : route.endsWith('.png') ? 'image/png' : 'text/javascript; charset=utf-8');
       } catch {
         return sendJson(res, 404, { error: 'Not found.' });
       }

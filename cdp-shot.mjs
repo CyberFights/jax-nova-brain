@@ -1,0 +1,24 @@
+import { spawn } from 'child_process';
+import fs from 'fs';
+const chrome = spawn(process.env.HOME + '/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell',
+  ['--no-sandbox','--disable-gpu','--remote-debugging-port=9223','--window-size=1400,1000','about:blank']);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+await sleep(3000);
+const targets = await (await fetch('http://127.0.0.1:9223/json')).json();
+const ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+await new Promise(r => ws.onopen = r);
+let id = 0; const pending = new Map();
+ws.onmessage = e => { const m = JSON.parse(e.data); if (pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
+const send = (method, params = {}) => new Promise(r => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+await send('Page.enable'); await send('Runtime.enable');
+await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+await send('Page.navigate', { url: 'http://127.0.0.1:18095/' });
+await sleep(3500);
+const ev = async expr => (await send('Runtime.evaluate', { expression: expr, returnByValue: true })).result?.result?.value;
+console.log('enter:', await ev(`(()=>{const b=[...document.querySelectorAll('button')].find(x=>/ENTER/.test(x.textContent)); if(b){b.click(); return 'clicked';} return 'not found';})()`));
+await sleep(2500);
+console.log('style:', await ev(`document.querySelector('#styleSelect')?.value`));
+const shot = await send('Page.captureScreenshot', { format: 'png' });
+fs.writeFileSync('/tmp/hud-humanoid.png', Buffer.from(shot.result.data, 'base64'));
+ws.close(); chrome.kill();
+console.log('done');

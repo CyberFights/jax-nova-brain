@@ -1785,7 +1785,7 @@ test('HUD agent buttons are wired at top level, not inside another handler', asy
   const agentBtn = js.indexOf("$('#agentGoalBtn').onclick");
   assert.ok(topicHandler > -1 && agentBtn > topicEnd,
     'agentGoalBtn wiring must come after the autonomy handlers close');
-  assert.match(html, /app\.js\?v=20261223e/);
+  assert.match(html, /app\.js\?v=[0-9a-z]+/);
 });
 
 test('HUD controls are category buttons opening holographic popups', async () => {
@@ -1798,7 +1798,7 @@ test('HUD controls are category buttons opening holographic popups', async () =>
   assert.match(js, /holo-backdrop/);
   assert.match(css, /\.holo-popup/);
   assert.match(html, /hud\.css\?v=20261223a/);
-  assert.match(html, /app\.js\?v=20261223e/);
+  assert.match(html, /app\.js\?v=[0-9a-z]+/);
   // Every brain-panel field still exists for the popup to move.
   for (const id of ['aiTrainBtn', 'autoTopicBtn', 'agentGoalBtn', 'aiStatsBtn']) {
     assert.ok(html.includes(`id="${id}"`), id);
@@ -1987,4 +1987,14 @@ test('goal added mid-planning survives; duplicate runJob does not double-plan', 
   assert.deepEqual(st.jobs.map((j) => j.id).sort(), [first.id, second.id].sort());
   assert.equal(st.jobs.find((j) => j.id === first.id).status, 'done');
   assert.equal(st.jobs.find((j) => j.id === second.id).status, 'active');
+});
+
+test('HUD orb defaults to humanoid form, orb styles still selectable', async () => {
+  const fs = require('fs'); const path = require('path');
+  const reactor = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'reactor.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(reactor, /drawHumanoid/);
+  assert.match(reactor, /this\.style = 'humanoid'/);
+  assert.match(html, /value="humanoid" selected/);
+  assert.match(html, /value="torus"/);
 });

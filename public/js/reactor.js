@@ -52,11 +52,13 @@ const CRYSTAL_EDGES = [
   [2, 4], [4, 3], [3, 5], [5, 2],
 ];
 
+import { HUMANOID_IMG } from './humanoid-img.js';
+
 export class Reactor {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: true });
-    this.style = 'torus';
+    this.style = 'humanoid';
     this.state = 'idle';
     this.level = 0;
     this.targetLevel = 0;
@@ -403,6 +405,9 @@ export class Reactor {
     this.drawHousing(ctx, cx, cy, R, primary, secondary);
 
     switch (this.style) {
+      case 'humanoid':
+        this.drawHumanoid(ctx, cx, cy, R, primary, secondary);
+        break;
       case 'hex':
         this.drawHex(ctx, cx, cy, R, primary, secondary);
         break;
@@ -548,6 +553,271 @@ export class Reactor {
   }
 
   /* --------------------------------------------------------- 1. 3D TORUS */
+
+  drawHumanoid(ctx, cx, cy, R, primary, secondary) {
+    // JJ's reference image itself, background keyed out, animated:
+    // breathing, pointer tilt (3D-ish skew), scanline, chest core.
+    if (!this.humanoidImg) {
+      this.humanoidImg = new Image();
+      this.humanoidImg.src = HUMANOID_IMG;
+    }
+    const img = this.humanoidImg;
+    if (!img.complete || !img.naturalWidth) {
+      this.drawHumanoid3D(ctx, cx, cy, R, primary, secondary);
+      return;
+    }
+    const t = this.anim;
+    const breathe = Math.sin(t * 1.6) * 0.008;
+    const pulse = 0.8 + this.level * 0.7 + Math.sin(t * 3) * 0.05;
+    const h = R * 2.05 * (1 + breathe);
+    const w = h * (img.naturalWidth / img.naturalHeight);
+    const tilt = this.tiltY * 0.06 + Math.sin(t * 0.45) * 0.015;
+    ctx.save();
+    ctx.translate(cx, cy + R * 0.08);
+    ctx.transform(1, 0, tilt, 1, 0, 0);
+    ctx.shadowColor = this.rgba(primary, 0.85);
+    ctx.shadowBlur = 34 * pulse;
+    ctx.globalAlpha = 0.96;
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    ctx.shadowBlur = 0;
+    // Scanline sweep clipped to the figure
+    const scanY = -h / 2 + ((t * 0.14) % 1.15) * h;
+    ctx.globalCompositeOperation = 'source-atop';
+    const grad = ctx.createLinearGradient(0, scanY - 26, 0, scanY + 26);
+    grad.addColorStop(0, this.rgba(primary, 0));
+    grad.addColorStop(0.5, this.rgba(primary, 0.35 + this.level * 0.3));
+    grad.addColorStop(1, this.rgba(primary, 0));
+    ctx.fillStyle = grad;
+    ctx.fillRect(-w / 2, scanY - 26, w, 52);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.restore();
+    // Voice-reactive chest core over the image
+    const core = { x: cx + tilt * R, y: cy + R * 0.32 };
+    const cg = ctx.createRadialGradient(core.x, core.y, 0, core.x, core.y, R * 0.2 * pulse);
+    cg.addColorStop(0, this.rgba(secondary, 0.4 + this.level * 0.45));
+    cg.addColorStop(1, this.rgba(secondary, 0));
+    ctx.fillStyle = cg;
+    ctx.beginPath(); ctx.arc(core.x, core.y, R * 0.2 * pulse, 0, TAU); ctx.fill();
+    // Base rings
+    for (const [rx, ry, a] of [[0.62, 0.1, 0.5], [0.78, 0.13, 0.25]]) {
+      ctx.strokeStyle = this.rgba(primary, a);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + R * 1.02, rx * R, ry * R, 0, 0, TAU);
+      ctx.stroke();
+    }
+  }
+
+  drawHumanoid3D(ctx, cx, cy, R, primary, secondary) {
+    // 3D dot-matrix holographic bust: points sit on a curved form
+    // (head, neck, shoulders, chest), rotate with pointer tilt,
+    // depth-shaded so the volume reads in 3D.
+    const t = this.anim;
+    const breathe = Math.sin(t * 1.6) * 0.008;
+    const pulse = 0.8 + this.level * 0.7 + Math.sin(t * 3) * 0.05;
+    const S = R * 1.9;
+    const rotY = this.tiltY * 0.55 + Math.sin(t * 0.45) * 0.14;
+    const rotX = this.tiltX * 0.3;
+    const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+    const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+
+    // Half-width + depth of the bust form at height y.
+    const form = (y) => {
+      if (y < -0.52 || y > 0.56) return null;
+      if (y < -0.1) { // head: tall ellipsoid, jaw taper
+        const v = (y + 0.31) / 0.215;
+        const w = 0.185 * Math.sqrt(Math.max(0, 1 - v * v)) *
+          (y < -0.18 ? 1 : 1 - (y + 0.18) * 1.6);
+        return { w: Math.max(w, 0.001), d: 0.155 };
+      }
+      if (y < 0.0) { // neck flaring into trapezius
+        const k = (y + 0.1) / 0.1;
+        return { w: 0.085 + k * 0.17, d: 0.08 + k * 0.04 };
+      }
+      if (y < 0.2) { // shoulders / upper chest
+        const k = y / 0.2;
+        return { w: 0.255 + Math.sin(k * Math.PI * 0.5) * 0.195, d: 0.12 + k * 0.03 };
+      }
+      return { w: 0.45 - (y - 0.2) * 0.03, d: 0.14 }; // chest / arms
+    };
+    const project = (x, y, z) => {
+      const x1 = x * cosY + z * sinY;
+      const z1 = -x * sinY + z * cosY;
+      const y2 = y * cosX - z1 * sinX;
+      const z2 = y * sinX + z1 * cosX;
+      const scale = 3.2 / Math.max(0.6, 3.2 - z2);
+      return { x: cx + x1 * S * scale, y: cy + (y2 + breathe) * S * scale, z: z2, scale };
+    };
+
+    // Back halo rings
+    for (const [rx, ry, a, col] of [[0.5, 0.58, 0.16, primary], [0.56, 0.64, 0.09, secondary]]) {
+      ctx.strokeStyle = this.rgba(col, a);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * S, ry * S, 0, 0, TAU);
+      ctx.stroke();
+    }
+
+    // Collect surface points, paint far-to-near.
+    const pts = [];
+    const rows = 64;
+    const scan = ((t * 0.12) % 1.25) - 0.62;
+    for (let i = 0; i <= rows; i++) {
+      const y = -0.52 + (i / rows) * 1.08;
+      const f = form(y);
+      if (!f) continue;
+      const cols = Math.max(3, Math.round(f.w * 130));
+      for (let j = 0; j <= cols; j++) {
+        const u = (j / cols) * 2 - 1; // -1..1 across form
+        const x = u * f.w;
+        const z = Math.sqrt(Math.max(0, 1 - u * u)) * f.d;
+        // Normal-ish shading: front bright, edges dim; light upper-left
+        const shade = Math.sqrt(Math.max(0, 1 - u * u)) * 0.75 +
+          Math.max(0, -u) * 0.18 + Math.max(0, (-y)) * 0.12;
+        const scanGlow = Math.max(0, 1 - Math.abs(y - scan) / 0.045) * 0.4;
+        pts.push({ ...project(x, y, z), shade, scanGlow });
+        // Sparse back shell for volume when rotated
+        if ((i + j) % 3 === 0) {
+          pts.push({ ...project(x, y, -z), shade: shade * 0.35, scanGlow: 0, back: true });
+        }
+      }
+    }
+    pts.sort((a, b) => a.z - b.z);
+    for (const p of pts) {
+      const alpha = Math.min(1, 0.14 + p.shade * 0.75 + p.scanGlow + this.level * 0.12);
+      ctx.fillStyle = this.rgba(primary, p.back ? alpha * 0.5 : alpha);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(0.6, S * 0.0042 * p.scale * (0.7 + p.shade)), 0, TAU);
+      ctx.fill();
+    }
+
+    // Contour rings wrapping the form at key heights (3D latitude)
+    for (const y of [-0.44, -0.3, -0.16, 0.02, 0.18, 0.36, 0.52]) {
+      const f = form(y);
+      if (!f) continue;
+      ctx.strokeStyle = this.rgba(primary, y === 0.18 ? 0.5 : 0.3);
+      ctx.lineWidth = 1.1;
+      ctx.shadowColor = this.rgba(primary, 0.7);
+      ctx.shadowBlur = 6 * pulse;
+      ctx.beginPath();
+      for (let j = 0; j <= 48; j++) {
+        const a = (j / 48) * TAU;
+        const p = project(Math.cos(a) * f.w, y, Math.sin(a) * f.d);
+        if (j === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+    // Meridian seams over the head/shoulders
+    for (const a of [-0.9, -0.45, 0, 0.45, 0.9]) {
+      ctx.strokeStyle = this.rgba(primary, a === 0 ? 0.45 : 0.22);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i <= 48; i++) {
+        const y = -0.52 + (i / 48) * 1.08;
+        const f = form(y);
+        if (!f) continue;
+        const p = project(Math.sin(a) * f.w, y, Math.cos(a) * f.d);
+        if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+    }
+
+    // Ears, projected on the head sides
+    for (const side of [-1, 1]) {
+      const p = project(side * 0.19, -0.28, 0);
+      ctx.strokeStyle = this.rgba(primary, 0.85);
+      ctx.lineWidth = 1.6;
+      ctx.shadowColor = this.rgba(primary, 0.8);
+      ctx.shadowBlur = 10 * pulse;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, 0.02 * S * p.scale, 0.042 * S * p.scale, side * 0.15, 0, TAU);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    // Jaw line
+    ctx.strokeStyle = this.rgba(primary, 0.35);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let j = 0; j <= 24; j++) {
+      const u = (j / 24) * 2 - 1;
+      const f = form(-0.14);
+      const p = project(u * f.w * 0.95, -0.14 - (1 - u * u) * 0.045,
+        Math.sqrt(Math.max(0, 1 - u * u)) * f.d);
+      if (j === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Face: eyes, brows, nose, lips projected on the head surface.
+    const facePt = (x, y, lift = 0) => {
+      const f = form(y);
+      const u = Math.max(-1, Math.min(1, x / Math.max(f.w, 0.001)));
+      return project(x, y, Math.sqrt(Math.max(0, 1 - u * u)) * f.d + lift);
+    };
+    const faceLine = (pts, alpha, width = 1.6, color = primary) => {
+      ctx.strokeStyle = this.rgba(color, alpha);
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.shadowColor = this.rgba(color, 0.85);
+      ctx.shadowBlur = 9 * pulse;
+      ctx.beginPath();
+      pts.forEach(([x, y, lift], i) => {
+        const p = facePt(x, y, lift || 0);
+        if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      });
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    };
+    for (const side of [-1, 1]) {
+      // Brow ridge
+      faceLine([[side * 0.025, -0.345], [side * 0.065, -0.355], [side * 0.105, -0.345]], 0.85, 2.2);
+      // Eye socket + glowing eye
+      const eye = facePt(side * 0.065, -0.315, 0.004);
+      ctx.strokeStyle = this.rgba(primary, 0.7);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(eye.x, eye.y, 0.032 * S * eye.scale, 0.016 * S * eye.scale, 0, 0, TAU);
+      ctx.stroke();
+      ctx.fillStyle = this.rgba(secondary, this.state === 'idle' ? 0.9 : 1);
+      ctx.shadowColor = this.rgba(secondary, 0.95);
+      ctx.shadowBlur = 16 * pulse;
+      ctx.beginPath();
+      ctx.arc(eye.x, eye.y, 0.011 * S * eye.scale, 0, TAU);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      // Cheek contour
+      faceLine([[side * 0.12, -0.27], [side * 0.105, -0.21], [side * 0.08, -0.17]], 0.4, 1.2);
+    }
+    // Nose: bridge, tip, nostril base
+    faceLine([[0, -0.335, 0.006], [0, -0.27, 0.02], [0, -0.235, 0.026]], 0.9, 2);
+    faceLine([[-0.028, -0.222, 0.012], [-0.012, -0.212, 0.02], [0, -0.215, 0.022],
+      [0.012, -0.212, 0.02], [0.028, -0.222, 0.012]], 0.85, 1.8);
+    // Lips: upper + lower, opens with voice level
+    const open = 0.004 + this.level * 0.022;
+    faceLine([[-0.045, -0.175], [-0.02, -0.182], [0, -0.178], [0.02, -0.182], [0.045, -0.175]], 0.95, 2.2);
+    faceLine([[-0.045, -0.175], [-0.02, -0.168 + open], [0, -0.164 + open],
+      [0.02, -0.168 + open], [0.045, -0.175]], 0.9, 2);
+
+    // Faint chest core, voice-reactive, on the form surface
+    const core = project(0, 0.16, 0.14);
+    const grad = ctx.createRadialGradient(core.x, core.y, 0, core.x, core.y, S * 0.11 * pulse);
+    grad.addColorStop(0, this.rgba(secondary, 0.45 + this.level * 0.4));
+    grad.addColorStop(1, this.rgba(secondary, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(core.x, core.y, S * 0.11 * pulse, 0, TAU); ctx.fill();
+
+    // Base rings
+    for (const [rx, ry, a] of [[0.36, 0.06, 0.5], [0.46, 0.08, 0.25]]) {
+      ctx.strokeStyle = this.rgba(primary, a);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 0.6 * S, rx * S, ry * S, 0, 0, TAU);
+      ctx.stroke();
+    }
+  }
 
   drawTorus(ctx, cx, cy, R, primary = this.colors.acc, secondary = this.colors.acc2) {
     const lv = this.level;
