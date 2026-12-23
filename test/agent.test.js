@@ -1677,3 +1677,51 @@ test('autonomy researches topics and continues projects', async (t) => {
   assert.equal(made.status, 200);
   assert.equal(made.json.project.steps.length, 1);
 });
+
+test('autonomy first-use traps: mid-run adds survive, empty run burns no slot, failure backs off', async () => {
+  const { createAutonomy } = require('../src/autonomy');
+  // A topic/project added while a run is researching must not be wiped
+  // by that run's final save.
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const store1 = memoryStore(); await store1.init();
+  const a = createAutonomy({ enabled: true, intervalMs: 60000 }, {
+    store: store1, brain: {}, teacher: { ask: async () => 'out' },
+    trainFromInternet: async () => { await gate; return { added: 1, pages_read: 1, sources: [] }; },
+  });
+  await a.addTopic('holds');
+  const run = a.runOnce(true);
+  await new Promise((r) => setTimeout(r, 30));
+  await a.addProject('UGCW chapter', 'write it', ['draft']);
+  await a.addTopic('promos');
+  release();
+  await run;
+  const s1 = await a.load();
+  assert.deepEqual(s1.topics, ['holds', 'promos']);
+  assert.equal(s1.projects.length, 1);
+  // An empty-queue run must not start the 6h interval: the first topic
+  // added afterwards runs on the next tick.
+  const store2 = memoryStore(); await store2.init();
+  const b = createAutonomy({ enabled: true, intervalMs: 6 * 3600000 }, {
+    store: store2, brain: {},
+    trainFromInternet: async () => ({ added: 1, pages_read: 1, sources: [] }),
+  });
+  assert.equal((await b.runOnce()).ran, false);
+  await b.addTopic('holds');
+  assert.equal((await b.runOnce()).ran, true);
+  // A failing research call is logged once and backed off, and the
+  // project step still runs instead of retrying every scheduler tick.
+  let calls = 0;
+  const store3 = memoryStore(); await store3.init();
+  const c = createAutonomy({ enabled: true, intervalMs: 6 * 3600000 }, {
+    store: store3, brain: {}, teacher: { ask: async () => 'draft' },
+    trainFromInternet: async () => { calls += 1; throw new Error('search down'); },
+  });
+  await c.addTopic('holds');
+  await c.addProject('P', 'g', ['draft']);
+  const first = await c.runOnce();
+  assert.match(first.summary, /research "holds" failed: search down/);
+  assert.match(first.summary, /project complete/);
+  assert.equal((await c.runOnce()).ran, false);
+  assert.equal(calls, 1);
+});

@@ -20,6 +20,15 @@ function createAutonomy(config = {}, deps = {}) {
   const dailyCap = Math.max(1, config.dailyCap || 4);
   const webhookUrl = config.webhookUrl || '';
   let running = false;
+  // Serializes load-modify-save so a topic/project added from the HUD
+  // while a long research run is in flight is merged, never overwritten
+  // by the run's final save.
+  let lock = Promise.resolve();
+  function withLock(fn) {
+    const p = lock.then(fn, fn);
+    lock = p.catch(() => {});
+    return p;
+  }
 
   async function load() {
     const s = store ? await store.getPositioning('__autonomy__', 'chat') : null;
@@ -41,13 +50,16 @@ function createAutonomy(config = {}, deps = {}) {
     } catch { /* report is best-effort */ }
   }
 
-  async function addTopic(topic) {
-    const state = await load();
-    const t = String(topic || '').trim().slice(0, 200);
-    if (t && !state.topics.includes(t)) state.topics.push(t);
-    return save(state);
+  function addTopic(topic) {
+    return withLock(async () => {
+      const state = await load();
+      const t = String(topic || '').trim().slice(0, 200);
+      if (t && !state.topics.includes(t)) state.topics.push(t);
+      return save(state);
+    });
   }
-  async function addProject(title, goal, steps) {
+  function addProject(title, goal, steps) {
+    return withLock(async () => {
     const state = await load();
     const list = (Array.isArray(steps) && steps.length ? steps : [
       'Research the background and key facts',
@@ -61,40 +73,61 @@ function createAutonomy(config = {}, deps = {}) {
     state.projects.push(project);
     await save(state);
     return project;
+    });
   }
-  async function setProjectStatus(id, status) {
-    const state = await load();
-    const p = state.projects.find((x) => x.id === id);
-    if (!p) return null;
-    if (['active', 'paused', 'done'].includes(status)) p.status = status;
-    p.updated = Date.now();
-    await save(state);
-    return p;
+  function setProjectStatus(id, status) {
+    return withLock(async () => {
+      const state = await load();
+      const p = state.projects.find((x) => x.id === id);
+      if (!p) return null;
+      if (['active', 'paused', 'done'].includes(status)) p.status = status;
+      p.updated = Date.now();
+      await save(state);
+      return p;
+    });
   }
 
   async function runOnce(force = false) {
     if (running) return { ran: false, reason: 'already running' };
-    const state = await load();
-    const now = Date.now();
-    const day = new Date(now).toISOString().slice(0, 10);
-    if (state.day !== day) { state.day = day; state.runsToday = 0; }
-    if (!force && !enabled) return { ran: false, reason: 'disabled' };
-    if (!force && now - (state.lastRun || 0) < intervalMs) return { ran: false, reason: 'not due' };
-    if (!force && (state.runsToday || 0) >= dailyCap) return { ran: false, reason: 'daily cap' };
     running = true;
-    const done = [];
     try {
-      // 1. Autonomous research + training on the next topic.
-      if (state.topics.length && trainFromInternet && brain) {
-        const topic = state.topics[state.topicIndex % state.topics.length];
-        state.topicIndex += 1;
-        const r = await trainFromInternet(brain, topic,
-          { pages: 4, rapidApiKey: config.rapidApiKey || '' });
-        done.push(`researched "${topic}": +${r.added} sentences from ${r.pages_read} pages`);
-      }
-      // 2. Continue the first active project, one step.
+      const state = await load();
+      const now = Date.now();
+      const day = new Date(now).toISOString().slice(0, 10);
+      if (state.day !== day) { state.day = day; state.runsToday = 0; }
+      if (!force && !enabled) return { ran: false, reason: 'disabled' };
+      // Only a run that did (or tried) real work starts the interval.
+      // Legacy state may hold a lastRun from an empty "nothing queued"
+      // run; that must not delay the first real topic by hours.
+      const lastWork = state.lastWorkAt ||
+        ((state.log || []).some((e) => !/^nothing queued/.test(e.summary || ''))
+          ? state.lastRun || 0 : 0);
+      if (!force && now - lastWork < intervalMs) return { ran: false, reason: 'not due' };
+      if (!force && (state.runsToday || 0) >= dailyCap) return { ran: false, reason: 'daily cap' };
       const project = state.projects.find((p) => p.status === 'active');
       const step = project && project.steps.find((s) => s.status === 'pending');
+      const hasTopic = Boolean(state.topics.length && trainFromInternet && brain);
+      if (!hasTopic && !(project && step)) {
+        // Empty queue: do not burn the interval slot or the daily cap,
+        // so the first topic/project added runs on the next tick.
+        return { ran: false, reason: 'nothing queued (add topics or a project)' };
+      }
+      const done = [];
+      // 1. Autonomous research + training on the next topic. A failure
+      // here is logged and backed off, never retried every scheduler
+      // tick, and never blocks the project step below.
+      if (hasTopic) {
+        const topic = state.topics[state.topicIndex % state.topics.length];
+        state.topicIndex += 1;
+        try {
+          const r = await trainFromInternet(brain, topic,
+            { pages: 4, rapidApiKey: config.rapidApiKey || '' });
+          done.push(`researched "${topic}": +${r.added} sentences from ${r.pages_read} pages`);
+        } catch (err) {
+          done.push(`research "${topic}" failed: ${String(err && err.message || err).slice(0, 120)}`);
+        }
+      }
+      // 2. Continue the first active project, one step.
       if (project && step) {
         step.status = 'working';
         const prior = project.steps.filter((s) => s.output)
@@ -103,13 +136,18 @@ function createAutonomy(config = {}, deps = {}) {
           `Goal: ${project.goal}. ${prior ? `Work so far:\n${prior}\n` : ''}` +
           `Current step: ${step.text}. Do this step now and give the actual work, ` +
           `not a plan to do it. Keep it under 900 words.`;
-        let output = teacher ? await teacher.ask('__autonomy__', prompt, {}) : null;
-        if (!output && trainFromInternet && brain) {
-          const r = await trainFromInternet(brain, `${project.title} ${step.text}`,
-            { pages: 4, rapidApiKey: config.rapidApiKey || '' });
-          output = `Researched this step and trained +${r.added} sentences ` +
-            `from ${r.pages_read} pages. Sources: ` +
-            (r.sources || []).map((s) => s.domain).join(', ');
+        let output = null;
+        try {
+          output = teacher ? await teacher.ask('__autonomy__', prompt, {}) : null;
+          if (!output && trainFromInternet && brain) {
+            const r = await trainFromInternet(brain, `${project.title} ${step.text}`,
+              { pages: 4, rapidApiKey: config.rapidApiKey || '' });
+            output = `Researched this step and trained +${r.added} sentences ` +
+              `from ${r.pages_read} pages. Sources: ` +
+              (r.sources || []).map((s) => s.domain).join(', ');
+          }
+        } catch (err) {
+          output = `Step failed this run: ${String(err && err.message || err).slice(0, 200)}`;
         }
         step.output = String(output || 'No output produced this run.').slice(0, 6000);
         step.status = 'done';
@@ -118,16 +156,33 @@ function createAutonomy(config = {}, deps = {}) {
         done.push(`project "${project.title}": finished step "${step.text}"` +
           (project.status === 'done' ? ' (project complete)' : ''));
       }
-      state.lastRun = now;
-      state.runsToday = (state.runsToday || 0) + 1;
-      const summary = done.length ? done.join('; ') : 'nothing queued (add topics or a project)';
-      state.log.push({ at: now, summary });
-      await save(state);
-      if (done.length) await report(summary);
-      return { ran: true, summary, state };
+      const summary = done.join('; ');
+      // Merge into fresh state under the lock: topics/projects added
+      // or paused from the HUD during this run survive the save.
+      const merged = await withLock(async () => {
+        const fresh = await load();
+        for (const t of state.topics) if (!fresh.topics.includes(t)) fresh.topics.push(t);
+        fresh.topicIndex = Math.max(fresh.topicIndex || 0, state.topicIndex || 0);
+        if (project) {
+          const fp = fresh.projects.find((p) => p.id === project.id);
+          if (fp) {
+            const freshStatus = fp.status;
+            fp.steps = project.steps;
+            fp.updated = project.updated;
+            fp.status = freshStatus !== 'active' ? freshStatus : project.status;
+          } else fresh.projects.push(project);
+        }
+        fresh.day = state.day;
+        fresh.runsToday = (state.runsToday || 0) + 1;
+        fresh.lastRun = now;
+        fresh.lastWorkAt = now;
+        fresh.log = [...(fresh.log || []), { at: now, summary }];
+        return save(fresh);
+      });
+      await report(summary);
+      return { ran: true, summary, state: merged };
     } finally { running = false; }
   }
-
   return { load, addTopic, addProject, setProjectStatus, runOnce,
     status: async () => { const s = await load(); return {
       enabled, interval_ms: intervalMs, daily_cap: dailyCap,
