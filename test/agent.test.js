@@ -1785,7 +1785,7 @@ test('HUD agent buttons are wired at top level, not inside another handler', asy
   const agentBtn = js.indexOf("$('#agentGoalBtn').onclick");
   assert.ok(topicHandler > -1 && agentBtn > topicEnd,
     'agentGoalBtn wiring must come after the autonomy handlers close');
-  assert.match(html, /app\.js\?v=20261223b/);
+  assert.match(html, /app\.js\?v=20261223c/);
 });
 
 test('HUD controls are category buttons opening holographic popups', async () => {
@@ -1798,10 +1798,53 @@ test('HUD controls are category buttons opening holographic popups', async () =>
   assert.match(js, /holo-backdrop/);
   assert.match(css, /\.holo-popup/);
   assert.match(html, /hud\.css\?v=20261223a/);
-  assert.match(html, /app\.js\?v=20261223b/);
+  assert.match(html, /app\.js\?v=20261223c/);
   // Every brain-panel field still exists for the popup to move.
   for (const id of ['aiTrainBtn', 'autoTopicBtn', 'agentGoalBtn', 'aiStatsBtn']) {
     assert.ok(html.includes(`id="${id}"`), id);
     assert.ok(js.includes(`$('#${id}').onclick`), `${id} wired`);
   }
+});
+
+test('agent planner gets a long timeout and retries unparseable plans', async (t) => {
+  const { createAgent } = require('../src/agent');
+  const store = memoryStore(); await store.init();
+  const seen = [];
+  const replies = ['sure thing, let me think about that...',
+    '```json\n{"tool":"done","args":{"summary":"planned ok"}}\n```'];
+  const agent = createAgent({ workspace: '/tmp/jax-agent-test', maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async (u, m, ctx) => { seen.push(ctx.timeoutMs); return replies.shift(); } },
+    trainFromInternet: async () => ({ added: 0, pages_read: 0, sources: [] }),
+  });
+  const job = await agent.addGoal('anything');
+  const r = await agent.advance(job.id);
+  assert.equal(r.job.status, 'done');
+  assert.equal(r.job.summary, 'planned ok');
+  assert.deepEqual(seen, [45000, 45000]);
+});
+
+test('agent job runs automatically until approval gate, then resumes', async (t) => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createAgent } = require('../src/agent');
+  const store = memoryStore(); await store.init();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-agent-auto-'));
+  const plans = [
+    '{"tool":"web_research","args":{"topic":"storms"}}',
+    '{"tool":"file_write","args":{"path":"summary.txt","content":"done researching"}}',
+    '{"tool":"done","args":{"summary":"summary file written"}}',
+  ];
+  const agent = createAgent({ workspace, maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async () => plans.shift() },
+    trainFromInternet: async () => ({ added: 3, pages_read: 2, sources: [] }),
+  });
+  const job = await agent.addGoal('research storms and write a summary file');
+  const r = await agent.runJob(job.id);
+  assert.equal(r.waiting_approval, true); // auto-ran research, paused at write
+  assert.equal(r.job.steps.length, 1);
+  await agent.decide(job.id, true);
+  const r2 = await agent.runJob(job.id);
+  assert.equal(r2.job.status, 'done');
+  assert.equal(fs.readFileSync(path.join(workspace, 'summary.txt'), 'utf8'), 'done researching');
 });

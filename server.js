@@ -1344,16 +1344,20 @@ function createApp(options = {}) {
       if (method === 'POST' && route === '/agent/goal') {
         if (!asString(body.goal).trim()) return sendJson(res, 400, { error: 'Missing goal.' });
         const job = await agent.addGoal(body.goal);
-        return sendJson(res, 200, { job });
+        // Runs automatically until done or an approval gate.
+        agent.runJob(job.id).catch((e) => console.warn(`Agent job failed: ${e.message}`));
+        return sendJson(res, 200, { job, running: true });
       }
       if (method === 'POST' && route === '/agent/advance') {
-        const result = await agent.advance(asString(body.id) || undefined);
+        const result = await agent.runJob(asString(body.id) || undefined);
         return sendJson(res, 200, result);
       }
       if (method === 'POST' && route === '/agent/decide') {
         const job = await agent.decide(asString(body.id), parseBool(body.approve));
         if (!job) return sendJson(res, 404, { error: 'No pending approval for that job.' });
-        return sendJson(res, 200, { job });
+        // Approval given/denied: keep going automatically.
+        agent.runJob(job.id).catch((e) => console.warn(`Agent job failed: ${e.message}`));
+        return sendJson(res, 200, { job, running: true });
       }
       if (method === 'POST' && route === '/research') {
         if (!config.research.enabled) return sendJson(res, 403, { error: 'Research is disabled.' });

@@ -98,7 +98,7 @@ function createAgent(config = {}, deps = {}) {
 
   function parsePlan(text) {
     if (!text) return null;
-    const match = String(text).match(/\{[\s\S]*\}/);
+    const match = String(text).replace(/```(?:json)?/gi, '').match(/\{[\s\S]*\}/);
     if (!match) return null;
     try {
       const plan = JSON.parse(match[0]);
@@ -134,7 +134,19 @@ function createAgent(config = {}, deps = {}) {
       (history ? `Work so far:\n${history}\n` : '') +
       'Reply with ONLY one JSON object for the next single step: ' +
       '{"tool":"name","args":{...},"reason":"why"}. Use done with a summary when the goal is met.';
-    let plan = parsePlan(teacher ? await teacher.ask('__agent__', prompt, {}) : null);
+    let plan = null;
+    if (teacher) {
+      // Planning prompts are long; the 9s ambient deadline starved
+      // them and every job fell back to research-only. Give the
+      // planner 45s and one retry with a shorter prompt.
+      plan = parsePlan(await teacher.ask('__agent__', prompt, { timeoutMs: 45000 }));
+      if (!plan) {
+        plan = parsePlan(await teacher.ask('__agent__',
+          `Goal: ${job.goal}\nDone so far: ${history || 'nothing'}\n` +
+          'Reply ONLY JSON: {"tool":"web_research|file_list|file_read|file_write|code_run|done","args":{},"reason":"why"}',
+          { timeoutMs: 45000 }));
+      }
+    }
     if (!plan) {
       // No planner available: research the goal, report honestly.
       plan = job.steps.length
@@ -186,7 +198,18 @@ function createAgent(config = {}, deps = {}) {
     return job;
   }
 
-  return { addGoal, advance, decide, load, runTool,
+  async function runJob(jobId) {
+    // Automatic loop: keep advancing until done, waiting approval,
+    // or the step cap. JJ should never have to click per step.
+    for (let i = 0; i < maxSteps + 2; i++) {
+      const r = await advance(jobId);
+      if (!r.ran || r.waiting_approval) return r;
+      if (r.job && r.job.status === 'done') return r;
+    }
+    return { ran: true };
+  }
+
+  return { addGoal, advance, runJob, decide, load, runTool,
     status: async () => { const s = await load(); return {
       tools: Object.keys(TOOLS), max_steps: maxSteps,
       jobs: s.jobs.map((j) => ({ id: j.id, goal: j.goal, status: j.status,

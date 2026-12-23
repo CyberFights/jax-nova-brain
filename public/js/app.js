@@ -453,6 +453,9 @@ async function agentDecide(approve) {
 $('#agentApproveBtn').onclick = () => agentDecide(true);
 $('#agentDenyBtn').onclick = () => agentDecide(false);
 refreshAgent();
+setInterval(() => {
+  if (!document.querySelector('.holo-backdrop')?.hidden) refreshAgent();
+}, 5000);
 $('#aiTrainDatasetBtn').onclick = async () => {
   const name = $('#aiDatasetName').value;
   if (name === 'mcf') { $('#aiTrainDbBtn').click(); return; }
