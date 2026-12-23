@@ -1725,3 +1725,51 @@ test('autonomy first-use traps: mid-run adds survive, empty run burns no slot, f
   assert.equal((await c.runOnce()).ran, false);
   assert.equal(calls, 1);
 });
+
+test('tool agent plans, gates writes behind approval, runs code in sandbox', async (t) => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createAgent } = require('../src/agent');
+  const store = memoryStore(); await store.init();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-agent-'));
+  const plans = [
+    '{"tool":"web_research","args":{"topic":"wrestling holds"},"reason":"learn first"}',
+    '{"tool":"file_write","args":{"path":"notes.js","content":"console.log(6*7)"},"reason":"make script"}',
+    '{"tool":"code_run","args":{"path":"notes.js"},"reason":"run it"}',
+    '{"tool":"done","args":{"summary":"Researched, wrote and ran the script: 42."}}',
+  ];
+  const agent = createAgent({ workspace, maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async () => plans.shift() },
+    trainFromInternet: async () => ({ added: 5, pages_read: 2, sources: [{ domain: 'x.com' }] }),
+  });
+  const job = await agent.addGoal('research holds and prove it with code');
+  let r = await agent.advance(job.id); // research runs free
+  assert.equal(r.job.steps.length, 1);
+  r = await agent.advance(job.id); // write pauses for approval
+  assert.equal(r.waiting_approval, true);
+  assert.equal(fs.existsSync(path.join(workspace, 'notes.js')), false);
+  await agent.decide(job.id, true);
+  assert.equal(fs.readFileSync(path.join(workspace, 'notes.js'), 'utf8'), 'console.log(6*7)');
+  r = await agent.advance(job.id); // code_run also gated
+  assert.equal(r.waiting_approval, true);
+  const after = await agent.decide(job.id, true);
+  assert.match(after.steps.at(-1).result, /42/);
+  r = await agent.advance(job.id);
+  assert.equal(r.job.status, 'done');
+  assert.match(r.job.summary, /42/);
+  // Sandbox escape is refused.
+  await assert.rejects(() => agent.runTool('file_read', { path: '../secret' }), /escapes/);
+  // Deny path records and does not execute.
+  const job2 = await agent.addGoal('write something');
+  plans.push('{"tool":"file_write","args":{"path":"nope.txt","content":"x"}}');
+  await agent.advance(job2.id);
+  const denied = await agent.decide(job2.id, false);
+  assert.match(denied.steps.at(-1).result, /Denied/);
+  assert.equal(fs.existsSync(path.join(workspace, 'nope.txt')), false);
+
+  const { base } = await startApp(t);
+  const status = await (await fetch(base + '/agent')).json();
+  assert.ok(status.tools.includes('code_run'));
+  assert.equal((await post(base, '/agent/goal', {})).status, 400);
+  assert.equal((await post(base, '/agent/decide', { id: 'nope', approve: true })).status, 404);
+});

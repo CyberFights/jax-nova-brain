@@ -401,7 +401,39 @@ async function refreshAutonomy() {
 }
 $('#autoTopicBtn').onclick = async () => {
   const topic = $('#autoTopic').value.trim(); if (!topic) return;
-  try { await apiJson('/autonomy/topic', { topic }); $('#autoTopic').value = ''; refreshAutonomy(); }
+  try { await apiJson('/autonomy/topic', { topic }); $('#autoTopic').value = ''; refreshAutonomy();
+let agentPendingId = null;
+async function refreshAgent() {
+  try {
+    const data = await (await api('/agent')).json();
+    const pending = data.jobs.find((j) => j.pending);
+    agentPendingId = pending ? pending.id : null;
+    $('#agentStatus').textContent =
+      `tools: ${data.tools.join(', ')}  max ${data.max_steps} steps/job\n` +
+      (data.jobs.map((j) => `${j.goal} [${j.status}] ${j.steps} steps` +
+        (j.pending ? `\n  WAITING APPROVAL: ${j.pending.tool} — ${j.pending.reason}` : '') +
+        (j.summary ? `\n  ${j.summary}` : '')).join('\n') || 'no goals yet');
+  } catch { $('#agentStatus').textContent = 'locked'; }
+}
+$('#agentGoalBtn').onclick = async () => {
+  const goal = $('#agentGoal').value.trim(); if (!goal) return;
+  try { await apiJson('/agent/goal', { goal }); $('#agentGoal').value = ''; refreshAgent(); }
+  catch (err) { panelError(err); }
+};
+$('#agentAdvanceBtn').onclick = async () => {
+  try {
+    $('#agentStatus').textContent = 'working…';
+    await apiJson('/agent/advance', {}); refreshAgent();
+  } catch (err) { panelError(err); }
+};
+async function agentDecide(approve) {
+  if (!agentPendingId) { $('#agentStatus').textContent = 'nothing waiting approval'; return; }
+  try { await apiJson('/agent/decide', { id: agentPendingId, approve }); refreshAgent(); }
+  catch (err) { panelError(err); }
+}
+$('#agentApproveBtn').onclick = () => agentDecide(true);
+$('#agentDenyBtn').onclick = () => agentDecide(false);
+refreshAgent(); }
   catch (err) { panelError(err); }
 };
 $('#autoProjectBtn').onclick = async () => {

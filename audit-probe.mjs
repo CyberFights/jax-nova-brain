@@ -46,5 +46,10 @@ await probe('POST','/autonomy/project',{title:'Audit',goal:'test',steps:['step o
 await probe('POST','/autonomy/project',{});
 await probe('GET','/autonomy/projects');
 await probe('POST','/autonomy/project/status',{id:'nope',status:'paused'});
+await probe('GET','/agent');
+await probe('POST','/agent/goal',{goal:'audit goal'});
+await probe('POST','/agent/goal',{});
+await probe('GET','/agent/jobs');
+await probe('POST','/agent/decide',{id:'nope',approve:true});
 await probe('DELETE','/memory?user_id=a2');
 console.log('FAILS:',fails.length?fails:'none');

@@ -458,3 +458,18 @@ via `POST /autonomy/topic`, `POST /autonomy/project`,
 (run one cycle now), `POST /autonomy/project/status`
 (active/paused/done). `AUTONOMY_ENABLED=false` turns the schedule
 off. Seed topics with `AUTONOMY_TOPICS=topic one,topic two`.
+
+
+## Tool agent (level 1)
+
+Give Jax a goal and he works it step by step with tools: web
+research and workspace file list/read run freely; file writes and
+running Node scripts pause for your approval in the HUD Tool agent
+panel. Files live in `AGENT_WORKSPACE` (default
+`./data/agent-workspace`, put it on a Railway volume to persist);
+scripts run there with a timeout and a stripped environment, no
+shell and no secrets. Planning uses the Mistral teacher while it is
+on; without it he researches the goal and says so. Jobs cap at
+`AGENT_MAX_STEPS` (default 8) and persist in Mongo.
+Endpoints: `POST /agent/goal`, `POST /agent/advance`,
+`POST /agent/decide` {id, approve}, `GET /agent`, `GET /agent/jobs`.

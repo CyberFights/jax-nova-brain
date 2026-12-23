@@ -123,6 +123,12 @@ function loadConfig(env = process.env) {
       rapidApiKey: env.RAPIDAPI_KEY || '',
       topics: (env.AUTONOMY_TOPICS || '').split(',').map((t) => t.trim()).filter(Boolean),
     },
+    agent: {
+      workspace: env.AGENT_WORKSPACE || './data/agent-workspace',
+      maxSteps: int(env.AGENT_MAX_STEPS, 8),
+      codeTimeoutMs: int(env.AGENT_CODE_TIMEOUT_MS, 10000),
+      rapidApiKey: env.RAPIDAPI_KEY || '',
+    },
     humanizeDefault: bool(env.RESPONSE_HUMANIZER_ENABLED, true),
   };
 }

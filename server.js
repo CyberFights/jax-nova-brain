@@ -35,6 +35,7 @@ const { loadKnowledgeSources, proseFromEntry } = require('./src/sources');
 const { createQwenEngine } = require('./src/qwen');
 const { createTeacher } = require('./src/teacher');
 const { createAutonomy } = require('./src/autonomy');
+const { createAgent } = require('./src/agent');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
 const { DatasetLibrary } = require('./src/dataset');
@@ -100,6 +101,8 @@ function createApp(options = {}) {
   const autonomy = options.autonomy || createAutonomy(config.autonomy || {},
     { store, brain, teacher, trainFromInternet,
       fetchImpl: options.deps && options.deps.fetchImpl });
+  const agent = options.agent || createAgent(config.agent || {},
+    { store, brain, teacher, trainFromInternet });
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
   const eleven = options.eleven || createElevenLabs(config.eleven || {},
@@ -761,6 +764,7 @@ function createApp(options = {}) {
         qwen: qwen.status(),
         teacher: teacher.status(),
         autonomy: await autonomy.status().catch(() => ({ enabled: false })),
+        agent: await agent.status().catch(() => ({ jobs: [] })),
         photo: photo.status(),
         // Lets JJ verify DEEPL_API_KEY registered in Railway without
         // exposing the key itself.
@@ -1330,6 +1334,27 @@ function createApp(options = {}) {
         const result = await autonomy.runOnce(true);
         return sendJson(res, 200, { ran: result.ran, summary: result.summary || result.reason });
       }
+      if (method === 'GET' && route === '/agent') {
+        return sendJson(res, 200, await agent.status());
+      }
+      if (method === 'GET' && route === '/agent/jobs') {
+        const state = await agent.load();
+        return sendJson(res, 200, { jobs: state.jobs });
+      }
+      if (method === 'POST' && route === '/agent/goal') {
+        if (!asString(body.goal).trim()) return sendJson(res, 400, { error: 'Missing goal.' });
+        const job = await agent.addGoal(body.goal);
+        return sendJson(res, 200, { job });
+      }
+      if (method === 'POST' && route === '/agent/advance') {
+        const result = await agent.advance(asString(body.id) || undefined);
+        return sendJson(res, 200, result);
+      }
+      if (method === 'POST' && route === '/agent/decide') {
+        const job = await agent.decide(asString(body.id), parseBool(body.approve));
+        if (!job) return sendJson(res, 404, { error: 'No pending approval for that job.' });
+        return sendJson(res, 200, { job });
+      }
       if (method === 'POST' && route === '/research') {
         if (!config.research.enabled) return sendJson(res, 403, { error: 'Research is disabled.' });
         const query = asString(body.query || body.message).trim();
@@ -1533,7 +1558,7 @@ function createApp(options = {}) {
   server.keepAliveTimeout = 61000;
   server.headersTimeout = 62000;
 
-  return { server, config, brain, store, qwen, photo, autonomy, refreshKnowledge, knowledgeState };
+  return { server, config, brain, store, qwen, photo, autonomy, agent, refreshKnowledge, knowledgeState };
 }
 
 if (require.main === module) {
