@@ -422,15 +422,20 @@ $('#autoRunBtn').onclick = async () => {
 };
 refreshAutonomy();
 let agentPendingId = null;
+let agentLatestFile = 'summary.txt';
 async function refreshAgent() {
   try {
     const data = await (await api('/agent')).json();
     const pending = data.jobs.find((j) => j.pending);
     agentPendingId = pending ? pending.id : null;
+    agentLatestFile = data.latest_file || 'summary.txt';
+    $('#agentFileBtn').textContent = `view ${agentLatestFile}`;
+    $('#agentDownloadBtn').textContent = `download ${agentLatestFile}`;
     $('#agentStatus').textContent =
       `tools: ${data.tools.join(', ')}  max ${data.max_steps} steps/job\nfiles: ${(data.files || []).join(', ') || 'none'}\n` +
       (data.jobs.map((j) => `${j.goal} [${j.status}] ${j.steps} steps` +
-        (j.pending ? `\n  WAITING APPROVAL: ${j.pending.tool} — ${j.pending.reason}` : '') +
+        (j.pending ? `\n  WAITING APPROVAL: ${j.pending.tool}${j.pending.path ? ' ' + j.pending.path : ''} — ${j.pending.reason}` +
+          (j.pending.preview ? `\n  --- preview ---\n${j.pending.preview}` : '') : '') +
         (j.summary ? `\n  ${j.summary}` : '')).join('\n') || 'no goals yet');
   } catch { $('#agentStatus').textContent = 'locked'; }
 }
@@ -452,17 +457,17 @@ async function agentDecide(approve) {
 }
 $('#agentFileBtn').onclick = async () => {
   try {
-    const data = await (await api('/agent/file?path=summary.txt')).json();
+    const data = await (await api(`/agent/file?path=${encodeURIComponent(agentLatestFile)}`)).json();
     $('#agentStatus').textContent = data.content || data.error || 'empty';
   } catch (err) { panelError(err); }
 };
 $('#agentDownloadBtn').onclick = async () => {
   try {
-    const res = await api('/agent/file?path=summary.txt&download=1');
-    if (!res.ok) throw new Error('No summary.txt yet.');
+    const res = await api(`/agent/file?path=${encodeURIComponent(agentLatestFile)}&download=1`);
+    if (!res.ok) throw new Error(`No ${agentLatestFile} yet.`);
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
-    a.href = url; a.download = 'summary.txt'; a.click();
+    a.href = url; a.download = agentLatestFile; a.click();
     URL.revokeObjectURL(url);
   } catch (err) { panelError(err); }
 };

@@ -61,7 +61,8 @@ function createTeacher(config = {}, deps = {}) {
       }
     }
     messages.push({ role: 'user', content: message });
-    return mistral.chat(messages, { timeoutMs: context.timeoutMs || config.timeoutMs || 9000 });
+    return mistral.chat(messages, { timeoutMs: context.timeoutMs || config.timeoutMs || 9000,
+      maxTokens: context.maxTokens });
   }
 
   async function askWrestleAi(userId, message) {

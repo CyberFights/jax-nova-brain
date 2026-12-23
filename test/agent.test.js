@@ -1785,7 +1785,7 @@ test('HUD agent buttons are wired at top level, not inside another handler', asy
   const agentBtn = js.indexOf("$('#agentGoalBtn').onclick");
   assert.ok(topicHandler > -1 && agentBtn > topicEnd,
     'agentGoalBtn wiring must come after the autonomy handlers close');
-  assert.match(html, /app\.js\?v=20261223d/);
+  assert.match(html, /app\.js\?v=20261223e/);
 });
 
 test('HUD controls are category buttons opening holographic popups', async () => {
@@ -1798,7 +1798,7 @@ test('HUD controls are category buttons opening holographic popups', async () =>
   assert.match(js, /holo-backdrop/);
   assert.match(css, /\.holo-popup/);
   assert.match(html, /hud\.css\?v=20261223a/);
-  assert.match(html, /app\.js\?v=20261223d/);
+  assert.match(html, /app\.js\?v=20261223e/);
   // Every brain-panel field still exists for the popup to move.
   for (const id of ['aiTrainBtn', 'autoTopicBtn', 'agentGoalBtn', 'aiStatsBtn']) {
     assert.ok(html.includes(`id="${id}"`), id);
@@ -1918,4 +1918,73 @@ test('summary file contains research findings, not just a log line', async (t) =
   assert.match(file, /hottest year on record/);
   assert.match(file, /Hurricane Milton/);
   assert.doesNotMatch(file, /web_research \\{/);
+});
+
+test('planner gets a real token budget and approval shows a preview', async (t) => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createAgent } = require('../src/agent');
+  const { createTeacher } = require('../src/teacher');
+  // Teacher plumbing: planner maxTokens reaches the Mistral body;
+  // chat replies keep the 250-token default.
+  let sent = null;
+  const teacher = createTeacher(
+    { enabled: true, mistralApiKey: 'test-key', timeoutMs: 9000 },
+    { fetchImpl: async (url, opts) => { sent = JSON.parse(opts.body);
+        return { ok: true, status: 200, json: async () =>
+          ({ choices: [{ message: { content: '{"tool":"done","args":{}}' } }] }) }; } });
+  await teacher.ask('__agent__', 'plan', { planner: true, maxTokens: 2000 });
+  assert.equal(sent.max_tokens, 2000);
+  await teacher.ask('jj', 'hi', {});
+  assert.equal(sent.max_tokens, 250);
+  // Agent asks for that budget, and status exposes what JJ approves
+  // plus the newest file for view/download (not hard-coded summary.txt).
+  const store = memoryStore(); await store.init();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-agent-preview-'));
+  fs.writeFileSync(path.join(workspace, 'summary.txt'), 'old');
+  const seen = [];
+  const agent = createAgent({ workspace, maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async (u, m, ctx) => { seen.push(ctx.maxTokens);
+      return '{"tool":"file_write","args":{"path":"weather.txt","content":"Milton made landfall."},"reason":"write findings"}'; } },
+    trainFromInternet: async () => ({ added: 0, pages_read: 0, sources: [] }),
+  });
+  const job = await agent.addGoal('write weather.txt');
+  await agent.runJob(job.id);
+  assert.deepEqual(seen, [2000]);
+  const st = await agent.status();
+  assert.equal(st.jobs[0].pending.path, 'weather.txt');
+  assert.match(st.jobs[0].pending.preview, /Milton/);
+  await agent.decide(job.id, true);
+  const st2 = await agent.status();
+  assert.equal(st2.latest_file, 'weather.txt');
+  assert.equal(st2.files[0], 'weather.txt');
+});
+
+test('goal added mid-planning survives; duplicate runJob does not double-plan', async (t) => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createAgent } = require('../src/agent');
+  const store = memoryStore(); await store.init();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-agent-race-'));
+  let release; let asks = 0;
+  const gate = new Promise((r) => { release = r; });
+  const agent = createAgent({ workspace, maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async () => { asks++; await gate;
+      return '{"tool":"done","args":{"summary":"finished"}}'; } },
+    trainFromInternet: async () => ({ added: 0, pages_read: 0, sources: [] }),
+  });
+  const first = await agent.addGoal('first goal');
+  const run = agent.runJob(first.id);
+  const dup = await agent.runJob(first.id);
+  assert.equal(dup.reason, 'already running');
+  // Added while the planner is still thinking: the first job's save
+  // must not erase it.
+  const second = await agent.addGoal('second goal');
+  release();
+  await run;
+  const st = await agent.status();
+  assert.equal(asks, 1);
+  assert.deepEqual(st.jobs.map((j) => j.id).sort(), [first.id, second.id].sort());
+  assert.equal(st.jobs.find((j) => j.id === first.id).status, 'done');
+  assert.equal(st.jobs.find((j) => j.id === second.id).status, 'active');
 });

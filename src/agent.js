@@ -48,6 +48,18 @@ function createAgent(config = {}, deps = {}) {
     if (store) await store.setPositioning('__agent__', state, 'chat');
     return state;
   }
+  // State is one blob, and a step can spend 45-90s in the planner.
+  // Saving the snapshot loaded before that wait would erase a goal
+  // added (or an approval decided) meanwhile — the same trap the
+  // autonomy loop had. Mutations commit under a lock against fresh
+  // state; only the slow planning/tool work happens outside it.
+  let lock = Promise.resolve();
+  function withLock(fn) {
+    const run = lock.then(fn, fn);
+    lock = run.then(() => {}, () => {});
+    return run;
+  }
+  const running = new Set();
 
   async function runTool(tool, args = {}) {
     if (tool === 'web_research') {
@@ -110,13 +122,15 @@ function createAgent(config = {}, deps = {}) {
   }
 
   async function addGoal(goal) {
-    const state = await load();
-    const job = { id: crypto.randomUUID().slice(0, 8),
-      goal: String(goal || '').slice(0, 1000), status: 'active',
-      steps: [], pending: null, summary: '', created: Date.now(), updated: Date.now() };
-    state.jobs.push(job);
-    await save(state);
-    return job;
+    return withLock(async () => {
+      const state = await load();
+      const job = { id: crypto.randomUUID().slice(0, 8),
+        goal: String(goal || '').slice(0, 1000), status: 'active',
+        steps: [], pending: null, summary: '', created: Date.now(), updated: Date.now() };
+      state.jobs.push(job);
+      await save(state);
+      return job;
+    });
   }
 
   async function advance(jobId) {
@@ -125,9 +139,17 @@ function createAgent(config = {}, deps = {}) {
       state.jobs.find((j) => j.status === 'active' && !j.pending);
     if (!job) return { ran: false, reason: 'no active job' };
     if (job.pending) return { ran: false, reason: 'waiting approval', job };
-    if (job.steps.length >= maxSteps) {
-      job.status = 'done'; job.summary = job.summary || 'Stopped at the step cap.';
-      await save(state); return { ran: true, job };
+    const snapshotSteps = job.steps.length;
+    if (snapshotSteps >= maxSteps) {
+      return withLock(async () => {
+        const fresh = await load();
+        const current = fresh.jobs.find((j) => j.id === job.id);
+        if (!current) return { ran: false, reason: 'job gone' };
+        current.status = 'done';
+        current.summary = current.summary || 'Stopped at the step cap.';
+        current.updated = Date.now();
+        await save(fresh); return { ran: true, job: current };
+      });
     }
     const history = job.steps.map((s) =>
       `${s.tool} ${JSON.stringify(s.args)} -> ${s.result}`).join('\n').slice(-4000);
@@ -141,12 +163,12 @@ function createAgent(config = {}, deps = {}) {
       // Planning prompts are long; the 9s ambient deadline starved
       // them and every job fell back to research-only. Give the
       // planner 45s and one retry with a shorter prompt.
-      plan = parsePlan(await teacher.ask('__agent__', prompt, { timeoutMs: 45000, planner: true }));
+      plan = parsePlan(await teacher.ask('__agent__', prompt, { timeoutMs: 45000, planner: true, maxTokens: 2000 }));
       if (!plan) {
         plan = parsePlan(await teacher.ask('__agent__',
           `Goal: ${job.goal}\nDone so far: ${history || 'nothing'}\n` +
           'Reply ONLY JSON: {"tool":"web_research|file_list|file_read|file_write|code_run|done","args":{},"reason":"why"}',
-          { timeoutMs: 45000, planner: true }));
+          { timeoutMs: 45000, planner: true, maxTokens: 2000 }));
       }
     }
     if (!plan) {
@@ -169,32 +191,50 @@ function createAgent(config = {}, deps = {}) {
           : 'Researched the goal; no planner (teacher) available for further steps.' } };
       }
     }
-    if (plan.tool === 'done') {
-      job.status = 'done';
-      job.summary = String((plan.args && plan.args.summary) || 'Done.').slice(0, 2000);
-      job.updated = Date.now();
-      await save(state);
-      return { ran: true, job };
+    let result = null;
+    if (plan.tool !== 'done' && !TOOLS[plan.tool].approval) {
+      try { result = await runTool(plan.tool, plan.args || {}); }
+      catch (err) { result = `Error: ${err.message}`; }
     }
-    if (TOOLS[plan.tool].approval) {
-      job.pending = { tool: plan.tool, args: plan.args || {},
-        reason: String(plan.reason || '').slice(0, 300), at: Date.now() };
-      job.updated = Date.now();
-      await save(state);
-      return { ran: true, waiting_approval: true, job };
-    }
-    let result;
-    try { result = await runTool(plan.tool, plan.args || {}); }
-    catch (err) { result = `Error: ${err.message}`; }
-    job.steps.push({ tool: plan.tool, args: plan.args || {},
-      reason: String(plan.reason || '').slice(0, 300),
-      result: String(result).slice(0, 4000), at: Date.now() });
-    job.updated = Date.now();
-    await save(state);
-    return { ran: true, job };
+    // Commit against fresh state so goals added or approvals decided
+    // during the planner/tool wait survive. If this job itself moved
+    // meanwhile (another loop), drop the stale step instead of
+    // recording it twice.
+    return withLock(async () => {
+      const fresh = await load();
+      const current = fresh.jobs.find((j) => j.id === job.id);
+      if (!current) return { ran: false, reason: 'job gone' };
+      if (current.steps.length !== snapshotSteps || current.pending ||
+          current.status !== 'active') {
+        return { ran: false, reason: 'job changed while planning', job: current };
+      }
+      if (plan.tool === 'done') {
+        current.status = 'done';
+        current.summary = String((plan.args && plan.args.summary) || 'Done.').slice(0, 2000);
+        current.updated = Date.now();
+        await save(fresh);
+        return { ran: true, job: current };
+      }
+      if (TOOLS[plan.tool].approval) {
+        current.pending = { tool: plan.tool, args: plan.args || {},
+          reason: String(plan.reason || '').slice(0, 300), at: Date.now() };
+        current.updated = Date.now();
+        await save(fresh);
+        return { ran: true, waiting_approval: true, job: current };
+      }
+      current.steps.push({ tool: plan.tool, args: plan.args || {},
+        reason: String(plan.reason || '').slice(0, 300),
+        result: String(result).slice(0, 4000), at: Date.now() });
+      current.updated = Date.now();
+      await save(fresh);
+      return { ran: true, job: current };
+    });
   }
 
   async function decide(jobId, approve) {
+    return withLock(() => decideLocked(jobId, approve));
+  }
+  async function decideLocked(jobId, approve) {
     const state = await load();
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job || !job.pending) return null;
@@ -216,19 +256,29 @@ function createAgent(config = {}, deps = {}) {
 
   async function runJob(jobId) {
     // Automatic loop: keep advancing until done, waiting approval,
-    // or the step cap. JJ should never have to click per step.
-    for (let i = 0; i < maxSteps + 2; i++) {
-      const r = await advance(jobId);
-      if (!r.ran || r.waiting_approval) return r;
-      if (r.job && r.job.status === 'done') return r;
-    }
-    return { ran: true };
+    // or the step cap. JJ should never have to click per step. A
+    // second loop for the same job (resume tap while auto-run is
+    // going, decide + advance together) must not double-plan it.
+    const key = jobId || '__next__';
+    if (running.has(key)) return { ran: false, reason: 'already running' };
+    running.add(key);
+    try {
+      for (let i = 0; i < maxSteps + 2; i++) {
+        const r = await advance(jobId);
+        if (!r.ran || r.waiting_approval) return r;
+        if (r.job && r.job.status === 'done') return r;
+      }
+      return { ran: true };
+    } finally { running.delete(key); }
   }
 
   function listFiles() {
     try {
       return fs.readdirSync(workspace, { withFileTypes: true })
-        .filter((e) => e.isFile()).map((e) => e.name).sort();
+        .filter((e) => e.isFile())
+        .map((e) => ({ name: e.name,
+          mtime: fs.statSync(path.join(workspace, e.name)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime).map((e) => e.name);
     } catch { return []; }
   }
   function readFile(name) {
@@ -236,11 +286,14 @@ function createAgent(config = {}, deps = {}) {
   }
 
   return { addGoal, advance, runJob, decide, load, runTool, listFiles, readFile,
-    status: async () => { const s = await load(); return {
-      tools: Object.keys(TOOLS), max_steps: maxSteps, files: listFiles(),
+    status: async () => { const s = await load(); const files = listFiles(); return {
+      tools: Object.keys(TOOLS), max_steps: maxSteps, files,
+      latest_file: files[0] || null,
       jobs: s.jobs.map((j) => ({ id: j.id, goal: j.goal, status: j.status,
         steps: j.steps.length, pending: j.pending
-          ? { tool: j.pending.tool, reason: j.pending.reason } : null,
+          ? { tool: j.pending.tool, reason: j.pending.reason,
+              path: (j.pending.args && j.pending.args.path) || null,
+              preview: String((j.pending.args && j.pending.args.content) || '').slice(0, 600) } : null,
         summary: j.summary })) }; } };
 }
 module.exports = { createAgent, TOOLS };
