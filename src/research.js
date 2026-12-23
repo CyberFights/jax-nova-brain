@@ -373,6 +373,7 @@ async function trainFromInternet(brain, query, options = {}) {
     query, via, ...(googleError ? { google_error: googleError } : {}),
     pages_read: sources.length, sentences: unique.length,
     added: result.added, knowledge_cap_reached: result.knowledge_cap_reached,
+    findings: unique.slice(0, 25),
     sources,
   };
 }

@@ -55,8 +55,10 @@ function createAgent(config = {}, deps = {}) {
       if (!topic) throw new Error('web_research needs a topic.');
       const r = await trainFromInternet(brain, topic,
         { pages: 4, rapidApiKey: config.rapidApiKey || '' });
+      const findings = (r.findings || []).slice(0, 15)
+        .map((f) => `- ${f}`).join('\n');
       return `Researched "${topic}": +${r.added} sentences from ${r.pages_read} pages. ` +
-        `Sources: ${(r.sources || []).map((s) => s.domain).join(', ')}`;
+        `Sources: ${(r.sources || []).map((s) => s.domain).join(', ')}\nFindings:\n${findings}`;
     }
     if (tool === 'file_list') {
       fs.mkdirSync(workspace, { recursive: true });
@@ -157,7 +159,9 @@ function createAgent(config = {}, deps = {}) {
       } else if (researched && !wrote && /\b(write|summary|file|save)\b/i.test(job.goal)) {
         plan = { tool: 'file_write',
           args: { path: 'summary.txt',
-            content: `Goal: ${job.goal}\n\n${history}\n` },
+            content: `Summary: ${job.goal}\n\n` +
+              job.steps.filter((x) => x.tool === 'web_research')
+                .map((x) => x.result.split('Findings:\n')[1] || x.result).join('\n') + '\n' },
           reason: 'planner unavailable; writing the research summary file' };
       } else {
         plan = { tool: 'done', args: { summary: wrote

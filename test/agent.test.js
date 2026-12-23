@@ -1896,3 +1896,26 @@ test('agent workspace files are listed and downloadable via endpoint', async (t)
   const escape = await fetch(`${base}/agent/file?path=${encodeURIComponent('../server.js')}`);
   assert.equal(escape.status, 400);
 });
+
+test('summary file contains research findings, not just a log line', async (t) => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createAgent } = require('../src/agent');
+  const store = memoryStore(); await store.init();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-agent-summary-'));
+  const agent = createAgent({ workspace, maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async () => 'storms are wild' },
+    trainFromInternet: async () => ({ added: 38, pages_read: 4,
+      sources: [{ domain: 'wmo.int' }],
+      findings: ['2024 was the hottest year on record according to WMO.',
+        'Hurricane Milton made landfall in Florida in October 2024.'] }),
+  });
+  const job = await agent.addGoal('research extreme weather and write a summary file');
+  await agent.runJob(job.id);
+  await agent.decide(job.id, true);
+  await agent.runJob(job.id);
+  const file = fs.readFileSync(path.join(workspace, 'summary.txt'), 'utf8');
+  assert.match(file, /hottest year on record/);
+  assert.match(file, /Hurricane Milton/);
+  assert.doesNotMatch(file, /web_research \\{/);
+});
