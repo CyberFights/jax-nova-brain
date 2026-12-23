@@ -401,7 +401,26 @@ async function refreshAutonomy() {
 }
 $('#autoTopicBtn').onclick = async () => {
   const topic = $('#autoTopic').value.trim(); if (!topic) return;
-  try { await apiJson('/autonomy/topic', { topic }); $('#autoTopic').value = ''; refreshAutonomy();
+  try { await apiJson('/autonomy/topic', { topic }); $('#autoTopic').value = ''; refreshAutonomy(); }
+  catch (err) { panelError(err); }
+};
+$('#autoProjectBtn').onclick = async () => {
+  const title = $('#autoProject').value.trim(); if (!title) return;
+  try {
+    await apiJson('/autonomy/project', { title, goal: $('#autoGoal').value.trim() });
+    $('#autoProject').value = ''; $('#autoGoal').value = ''; refreshAutonomy();
+    displayCard('Project', `<p>Jax took on: ${esc(title)}. He works one step per cycle.</p>`);
+  } catch (err) { panelError(err); }
+};
+$('#autoRunBtn').onclick = async () => {
+  try {
+    $('#autoStatus').textContent = 'working…';
+    const data = await apiJson('/autonomy/run', {});
+    displayCard('Autonomous work', `<p>${esc(data.summary || 'done')}</p>`);
+    refreshAutonomy(); refreshStats();
+  } catch (err) { panelError(err); }
+};
+refreshAutonomy();
 let agentPendingId = null;
 async function refreshAgent() {
   try {
@@ -433,26 +452,7 @@ async function agentDecide(approve) {
 }
 $('#agentApproveBtn').onclick = () => agentDecide(true);
 $('#agentDenyBtn').onclick = () => agentDecide(false);
-refreshAgent(); }
-  catch (err) { panelError(err); }
-};
-$('#autoProjectBtn').onclick = async () => {
-  const title = $('#autoProject').value.trim(); if (!title) return;
-  try {
-    await apiJson('/autonomy/project', { title, goal: $('#autoGoal').value.trim() });
-    $('#autoProject').value = ''; $('#autoGoal').value = ''; refreshAutonomy();
-    displayCard('Project', `<p>Jax took on: ${esc(title)}. He works one step per cycle.</p>`);
-  } catch (err) { panelError(err); }
-};
-$('#autoRunBtn').onclick = async () => {
-  try {
-    $('#autoStatus').textContent = 'working…';
-    const data = await apiJson('/autonomy/run', {});
-    displayCard('Autonomous work', `<p>${esc(data.summary || 'done')}</p>`);
-    refreshAutonomy(); refreshStats();
-  } catch (err) { panelError(err); }
-};
-refreshAutonomy();
+refreshAgent();
 $('#aiTrainDatasetBtn').onclick = async () => {
   const name = $('#aiDatasetName').value;
   if (name === 'mcf') { $('#aiTrainDbBtn').click(); return; }
@@ -754,3 +754,61 @@ $('#bootEnter').onclick = () => {
   if (state.wake) listener.start();
   setState('wake');
 };
+
+/* ---- JAX BRAIN category buttons -> holographic popup panels ----
+   Each control field becomes a category button; tapping it opens
+   that field in a holographic popup. The field node itself moves
+   into the popup (IDs and handlers untouched) and returns home
+   on close, so every existing button keeps working. */
+(function categoryPopups() {
+  const panel = document.querySelector('[data-panel="ai-options"]');
+  if (!panel) return;
+  const fields = [...panel.querySelectorAll(':scope > .field')];
+  if (!fields.length) return;
+  const grid = document.createElement('div');
+  grid.className = 'cat-grid';
+  const backdrop = document.createElement('div');
+  backdrop.className = 'holo-backdrop';
+  backdrop.hidden = true;
+  backdrop.innerHTML = '<div class="holo-popup" role="dialog" aria-modal="true">' +
+    '<div class="holo-head"><h3 id="holoTitle"></h3>' +
+    '<button class="holo-close" type="button">close</button></div>' +
+    '<div id="holoBody"></div></div>';
+  document.body.appendChild(backdrop);
+  const title = backdrop.querySelector('#holoTitle');
+  const body = backdrop.querySelector('#holoBody');
+  let openField = null;
+  let home = null;
+  function close() {
+    if (openField && home) { openField.hidden = true; home.parentNode.insertBefore(openField, home); }
+    openField = null; home = null; backdrop.hidden = true;
+  }
+  backdrop.querySelector('.holo-close').onclick = close;
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  for (const field of fields) {
+    const label = field.querySelector('label');
+    const name = label ? label.textContent.trim() : 'Control';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cat-btn';
+    btn.textContent = name;
+    btn.onclick = () => {
+      close();
+      home = document.createComment('field-home');
+      field.parentNode.insertBefore(home, field);
+      title.textContent = name;
+      body.appendChild(field);
+      openField = field;
+      backdrop.hidden = false;
+    };
+    grid.appendChild(btn);
+    field.hidden = true;
+  }
+  panel.appendChild(grid);
+  // Fields live hidden in the panel; the popup unhides its field.
+  const observer = new MutationObserver(() => {
+    if (openField) openField.hidden = false;
+  });
+  observer.observe(body, { childList: true });
+})();

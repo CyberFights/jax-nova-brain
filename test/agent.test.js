@@ -1773,3 +1773,35 @@ test('tool agent plans, gates writes behind approval, runs code in sandbox', asy
   assert.equal((await post(base, '/agent/goal', {})).status, 400);
   assert.equal((await post(base, '/agent/decide', { id: 'nope', approve: true })).status, 404);
 });
+
+test('HUD agent buttons are wired at top level, not inside another handler', async () => {
+  const fs = require('fs'); const path = require('path');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  // Regression: agent wiring was inserted inside the autoTopic handler,
+  // so "give him this goal" did nothing until that button was clicked.
+  const topicHandler = js.indexOf("$('#autoTopicBtn').onclick");
+  const topicEnd = js.indexOf("$('#autoProjectBtn').onclick");
+  const agentBtn = js.indexOf("$('#agentGoalBtn').onclick");
+  assert.ok(topicHandler > -1 && agentBtn > topicEnd,
+    'agentGoalBtn wiring must come after the autonomy handlers close');
+  assert.match(html, /app\.js\?v=20261223b/);
+});
+
+test('HUD controls are category buttons opening holographic popups', async () => {
+  const fs = require('fs'); const path = require('path');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'hud.css'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(js, /categoryPopups/);
+  assert.match(js, /cat-btn/);
+  assert.match(js, /holo-backdrop/);
+  assert.match(css, /\.holo-popup/);
+  assert.match(html, /hud\.css\?v=20261223a/);
+  assert.match(html, /app\.js\?v=20261223b/);
+  // Every brain-panel field still exists for the popup to move.
+  for (const id of ['aiTrainBtn', 'autoTopicBtn', 'agentGoalBtn', 'aiStatsBtn']) {
+    assert.ok(html.includes(`id="${id}"`), id);
+    assert.ok(js.includes(`$('#${id}').onclick`), `${id} wired`);
+  }
+});
