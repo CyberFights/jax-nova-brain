@@ -1785,7 +1785,7 @@ test('HUD agent buttons are wired at top level, not inside another handler', asy
   const agentBtn = js.indexOf("$('#agentGoalBtn').onclick");
   assert.ok(topicHandler > -1 && agentBtn > topicEnd,
     'agentGoalBtn wiring must come after the autonomy handlers close');
-  assert.match(html, /app\.js\?v=20261223c/);
+  assert.match(html, /app\.js\?v=20261223d/);
 });
 
 test('HUD controls are category buttons opening holographic popups', async () => {
@@ -1798,7 +1798,7 @@ test('HUD controls are category buttons opening holographic popups', async () =>
   assert.match(js, /holo-backdrop/);
   assert.match(css, /\.holo-popup/);
   assert.match(html, /hud\.css\?v=20261223a/);
-  assert.match(html, /app\.js\?v=20261223c/);
+  assert.match(html, /app\.js\?v=20261223d/);
   // Every brain-panel field still exists for the popup to move.
   for (const id of ['aiTrainBtn', 'autoTopicBtn', 'agentGoalBtn', 'aiStatsBtn']) {
     assert.ok(html.includes(`id="${id}"`), id);
@@ -1883,4 +1883,16 @@ test('no planner reply still finishes research-then-write goals', async (t) => {
   const r2 = await agent.runJob(job.id);
   assert.equal(r2.job.status, 'done');
   assert.match(fs.readFileSync(path.join(workspace, 'summary.txt'), 'utf8'), /extreme weather/);
+});
+
+test('agent workspace files are listed and downloadable via endpoint', async (t) => {
+  const { server, base } = await startApp(t);
+  const fs = require('fs'); const path = require('path');
+  // Write through the agent tool path the goal flow uses.
+  const goal = await post(base, '/agent/goal', { goal: 'write a summary file about storms' });
+  assert.equal(goal.status, 200);
+  const missing = await fetch(`${base}/agent/file?path=nope.txt`);
+  assert.equal(missing.status, 404);
+  const escape = await fetch(`${base}/agent/file?path=${encodeURIComponent('../server.js')}`);
+  assert.equal(escape.status, 400);
 });

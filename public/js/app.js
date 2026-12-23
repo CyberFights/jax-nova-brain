@@ -428,7 +428,7 @@ async function refreshAgent() {
     const pending = data.jobs.find((j) => j.pending);
     agentPendingId = pending ? pending.id : null;
     $('#agentStatus').textContent =
-      `tools: ${data.tools.join(', ')}  max ${data.max_steps} steps/job\n` +
+      `tools: ${data.tools.join(', ')}  max ${data.max_steps} steps/job\nfiles: ${(data.files || []).join(', ') || 'none'}\n` +
       (data.jobs.map((j) => `${j.goal} [${j.status}] ${j.steps} steps` +
         (j.pending ? `\n  WAITING APPROVAL: ${j.pending.tool} — ${j.pending.reason}` : '') +
         (j.summary ? `\n  ${j.summary}` : '')).join('\n') || 'no goals yet');
@@ -450,6 +450,22 @@ async function agentDecide(approve) {
   try { await apiJson('/agent/decide', { id: agentPendingId, approve }); refreshAgent(); }
   catch (err) { panelError(err); }
 }
+$('#agentFileBtn').onclick = async () => {
+  try {
+    const data = await (await api('/agent/file?path=summary.txt')).json();
+    $('#agentStatus').textContent = data.content || data.error || 'empty';
+  } catch (err) { panelError(err); }
+};
+$('#agentDownloadBtn').onclick = async () => {
+  try {
+    const res = await api('/agent/file?path=summary.txt&download=1');
+    if (!res.ok) throw new Error('No summary.txt yet.');
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url; a.download = 'summary.txt'; a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) { panelError(err); }
+};
 $('#agentApproveBtn').onclick = () => agentDecide(true);
 $('#agentDenyBtn').onclick = () => agentDecide(false);
 refreshAgent();

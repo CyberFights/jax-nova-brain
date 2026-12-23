@@ -221,9 +221,19 @@ function createAgent(config = {}, deps = {}) {
     return { ran: true };
   }
 
-  return { addGoal, advance, runJob, decide, load, runTool,
+  function listFiles() {
+    try {
+      return fs.readdirSync(workspace, { withFileTypes: true })
+        .filter((e) => e.isFile()).map((e) => e.name).sort();
+    } catch { return []; }
+  }
+  function readFile(name) {
+    return fs.readFileSync(safePath(name), 'utf8');
+  }
+
+  return { addGoal, advance, runJob, decide, load, runTool, listFiles, readFile,
     status: async () => { const s = await load(); return {
-      tools: Object.keys(TOOLS), max_steps: maxSteps,
+      tools: Object.keys(TOOLS), max_steps: maxSteps, files: listFiles(),
       jobs: s.jobs.map((j) => ({ id: j.id, goal: j.goal, status: j.status,
         steps: j.steps.length, pending: j.pending
           ? { tool: j.pending.tool, reason: j.pending.reason } : null,

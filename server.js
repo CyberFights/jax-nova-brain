@@ -1337,6 +1337,21 @@ function createApp(options = {}) {
       if (method === 'GET' && route === '/agent') {
         return sendJson(res, 200, await agent.status());
       }
+      if (method === 'GET' && route === '/agent/file') {
+        const name = url.searchParams.get('path') || 'summary.txt';
+        try {
+          const content = agent.readFile(name);
+          if (url.searchParams.get('download') === '1') {
+            res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8',
+              'content-disposition': `attachment; filename="${name.split('/').pop()}"` });
+            return res.end(content);
+          }
+          return sendJson(res, 200, { path: name, content: content.slice(0, 20000) });
+        } catch (err) {
+          return sendJson(res, err.code === 'ENOENT' ? 404 : 400,
+            { error: err.code === 'ENOENT' ? 'No such file in the agent workspace.' : err.message });
+        }
+      }
       if (method === 'GET' && route === '/agent/jobs') {
         const state = await agent.load();
         return sendJson(res, 200, { jobs: state.jobs });
