@@ -1338,7 +1338,7 @@ test('voiceprint: enroll, recognise same voice, reject stranger, forget', async 
   const fs = require('fs');
   const path = require('path');
   // Browser module is ESM in a CommonJS package: import via data URL.
-  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'voiceprint.js'), 'utf8');
+  const src = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'voiceprint.js'), 'utf8');
   const { fingerprint } = await import(
     `data:text/javascript;base64,${Buffer.from(src).toString('base64')}`);
   const voice = ({ f0, formants, seed = 1, noise = 0.01 }) => {
@@ -1776,8 +1776,8 @@ test('tool agent plans, gates writes behind approval, runs code in sandbox', asy
 
 test('HUD agent buttons are wired at top level, not inside another handler', async () => {
   const fs = require('fs'); const path = require('path');
-  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const js = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  const html = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
   // Regression: agent wiring was inserted inside the autoTopic handler,
   // so "give him this goal" did nothing until that button was clicked.
   const topicHandler = js.indexOf("$('#autoTopicBtn').onclick");
@@ -1790,9 +1790,9 @@ test('HUD agent buttons are wired at top level, not inside another handler', asy
 
 test('HUD controls are category buttons opening holographic popups', async () => {
   const fs = require('fs'); const path = require('path');
-  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
-  const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'hud.css'), 'utf8');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const js = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  const css = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'css', 'hud.css'), 'utf8');
+  const html = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.match(js, /categoryPopups/);
   assert.match(js, /cat-btn/);
   assert.match(js, /holo-backdrop/);
@@ -1991,8 +1991,8 @@ test('goal added mid-planning survives; duplicate runJob does not double-plan', 
 
 test('HUD orb defaults to humanoid form, orb styles still selectable', async () => {
   const fs = require('fs'); const path = require('path');
-  const reactor = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'reactor.js'), 'utf8');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const reactor = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'reactor.js'), 'utf8');
+  const html = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.match(reactor, /drawHumanoid/);
   assert.match(reactor, /this\.style = 'humanoid'/);
   assert.match(html, /value="humanoid" selected/);
@@ -2022,7 +2022,7 @@ test('newest file can be nested; viewing it survives auto-refresh', async () => 
   assert.equal(agent.readFile(st.latest_file), 'fresh findings');
   // HUD: the 5s refresh used to overwrite the opened file (and reset
   // scroll mid-approval-preview). The guard must stay wired.
-  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  const app = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
   assert.match(app, /agentViewingFile = true/);
   assert.match(app, /if \(agentViewingFile\) return;/);
   assert.match(app, /box\.scrollTop = scroll/);
@@ -2055,4 +2055,19 @@ test('research summarizes each page then combines summaries in own words', async
   assert.equal(r.summary, 'Combined own-words summary of storms and record heat.');
   assert.ok(calls.some((c) => c.startsWith('Summarize this page')));
   assert.ok(calls.some((c) => c.startsWith('Combine these page summaries')));
+  // "Instead of pulling lines": raw page sentences must not train
+  // underneath the summary — only the own-words summary is learned,
+  // and no pulled lines surface as findings.
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.added, 1, 'only the combined summary sentence trained');
+  assert.equal(brain.stats().learned_knowledge, 1);
+});
+
+test('emotion button wired at top level, not inside voice enroll', () => {
+  const app = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  const enroll = app.indexOf("$('#voiceEnrollBtn').onclick");
+  const emotion = app.indexOf("$('#emotionBtn').onclick");
+  const enrollClose = app.indexOf('\n};', enroll);
+  assert.ok(enrollClose > enroll && enrollClose < emotion,
+    'voice enroll handler closes before emotion wiring');
 });

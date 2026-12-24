@@ -398,17 +398,21 @@ async function trainFromInternet(brain, query, options = {}) {
       if (!summary) summary = pageSummaries.map((p) => p.summary).join('\n\n');
     }
   }
-  const result = brain.trainMany(unique, 'internet:google');
-  if (summary) {
-    brain.trainMany(
+  // JJ's spec is "instead of pulling lines": when the two-stage
+  // summary lands, ONLY the own-words summary trains his brain (and
+  // voice) — the raw page lines must not ride along underneath it,
+  // or he can still quote them back verbatim. Raw lines train only
+  // as the honest fallback when no summarizer produced a summary.
+  const result = summary
+    ? brain.trainMany(
       summary.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x.length >= 30),
-      'internet-summary');
-  }
+      'internet-summary')
+    : brain.trainMany(unique, 'internet:google');
   return {
     query, via, ...(googleError ? { google_error: googleError } : {}),
     pages_read: sources.length, sentences: unique.length,
     added: result.added, knowledge_cap_reached: result.knowledge_cap_reached,
-    findings: unique.slice(0, 25),
+    findings: summary ? [] : unique.slice(0, 25),
     summary, page_summaries: pageSummaries,
     sources,
   };

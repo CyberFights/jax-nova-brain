@@ -609,6 +609,7 @@ $('#voiceEnrollBtn').onclick = async () => {
     : `enroll failed: ${data.error || 'unknown'}`;
   log(`voice enrolled: ${name}`);
   refreshVoices();
+};
 
 /* ---- emotion reading (own, on-device; only metrics are sent) ---- */
 let emotionBusy = false;
@@ -628,8 +629,6 @@ $('#emotionBtn').onclick = async () => {
   } catch (err) {
     $('#emotionStatus').textContent = `emotion: ${err.message}`;
   } finally { emotionBusy = false; }
-};
-
 };
 $('#voiceIdentifyBtn').onclick = async () => {
   const print = await voiceCapture(3, 'identifying');
