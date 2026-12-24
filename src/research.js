@@ -350,6 +350,7 @@ async function trainFromInternet(brain, query, options = {}) {
   const perPageCap = Math.min(Math.max(1, options.perPageCap || 60), 200);
   const sentences = [];
   const sources = [];
+  const pageTexts = [];
   for (const hit of chosen) {
     let text = hit.snippet || '';
     try {
@@ -364,16 +365,51 @@ async function trainFromInternet(brain, query, options = {}) {
       .sort((a, b) => b.score - a.score)
       .slice(0, perPageCap)
       .map((x) => x.s);
-    if (clean.length) sources.push({ title: hit.title, url: hit.url, domain: domainOf(hit.url), sentences: clean.length });
+    if (clean.length) {
+      sources.push({ title: hit.title, url: hit.url, domain: domainOf(hit.url), sentences: clean.length });
+      pageTexts.push({ domain: domainOf(hit.url), title: hit.title || '', sentences: clean });
+    }
     sentences.push(...clean);
   }
   const unique = [...new Set(sentences)];
+  // Two-stage summary (JJ's spec): summarize each page in own words,
+  // then combine the page summaries into one summary in own words.
+  // No summarizer (teacher off) falls back to top findings, honestly.
+  let pageSummaries = [];
+  let summary = '';
+  if (typeof options.summarize === 'function' && pageTexts.length) {
+    for (const page of pageTexts) {
+      try {
+        const s = await options.summarize(
+          `Summarize this page about "${query}" in your own words in 3-5 sentences. ` +
+          'Cover the key events, facts, dates and numbers.',
+          page.sentences.slice(0, 40).join(' '));
+        if (s) pageSummaries.push({ domain: page.domain, summary: s });
+      } catch { /* page summary is best-effort */ }
+    }
+    if (pageSummaries.length) {
+      try {
+        summary = await options.summarize(
+          `Combine these page summaries about "${query}" into one summary ` +
+          'in your own words. Merge overlapping points, keep the key events, ' +
+          'dates and numbers, and write it as flowing paragraphs.',
+          pageSummaries.map((p) => `[${p.domain}] ${p.summary}`).join('\n\n')) || '';
+      } catch { summary = ''; }
+      if (!summary) summary = pageSummaries.map((p) => p.summary).join('\n\n');
+    }
+  }
   const result = brain.trainMany(unique, 'internet:google');
+  if (summary) {
+    brain.trainMany(
+      summary.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x.length >= 30),
+      'internet-summary');
+  }
   return {
     query, via, ...(googleError ? { google_error: googleError } : {}),
     pages_read: sources.length, sentences: unique.length,
     added: result.added, knowledge_cap_reached: result.knowledge_cap_reached,
     findings: unique.slice(0, 25),
+    summary, page_summaries: pageSummaries,
     sources,
   };
 }

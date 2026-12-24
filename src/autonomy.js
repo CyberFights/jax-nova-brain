@@ -121,7 +121,8 @@ function createAutonomy(config = {}, deps = {}) {
         state.topicIndex += 1;
         try {
           const r = await trainFromInternet(brain, topic,
-            { pages: 4, rapidApiKey: config.rapidApiKey || '' });
+            { pages: 4, rapidApiKey: config.rapidApiKey || '',
+              summarize: teacher && teacher.summarize ? (i, t) => teacher.summarize(i, t) : undefined });
           done.push(`researched "${topic}": +${r.added} sentences from ${r.pages_read} pages`);
         } catch (err) {
           done.push(`research "${topic}" failed: ${String(err && err.message || err).slice(0, 120)}`);
@@ -141,8 +142,10 @@ function createAutonomy(config = {}, deps = {}) {
           output = teacher ? await teacher.ask('__autonomy__', prompt, {}) : null;
           if (!output && trainFromInternet && brain) {
             const r = await trainFromInternet(brain, `${project.title} ${step.text}`,
-              { pages: 4, rapidApiKey: config.rapidApiKey || '' });
-            output = `Researched this step and trained +${r.added} sentences ` +
+              { pages: 4, rapidApiKey: config.rapidApiKey || '',
+              summarize: teacher && teacher.summarize ? (i, t) => teacher.summarize(i, t) : undefined });
+            output = (r.summary ? `${r.summary}\n\n` : '') +
+              `Researched this step and trained +${r.added} sentences ` +
               `from ${r.pages_read} pages. Sources: ` +
               (r.sources || []).map((s) => s.domain).join(', ');
           }

@@ -1245,6 +1245,7 @@ function createApp(options = {}) {
           pages: Math.min(parseNumber(body.pages, 6), 10),
           rapidApiKey: config.research.rapidApiKey,
           timeoutMs: config.research.timeoutMs,
+          summarize: teacher.summarize ? (i, t) => teacher.summarize(i, t) : undefined,
         });
         return sendJson(res, 200, { ...result, brain: brain.stats() });
       }

@@ -2027,3 +2027,32 @@ test('newest file can be nested; viewing it survives auto-refresh', async () => 
   assert.match(app, /if \(agentViewingFile\) return;/);
   assert.match(app, /box\.scrollTop = scroll/);
 });
+
+test('research summarizes each page then combines summaries in own words', async (t) => {
+  const { trainFromInternet } = require('../src/research');
+  const brain = createBrain({ file: null }); await brain.init();
+  const calls = [];
+  const pages = {
+    'https://a.example/storms': '<p>Hurricane Milton struck Florida in October 2024 with destructive storm surge flooding coastal towns badly.</p><p>Milton reached category five strength over the Gulf before landfall near Sarasota Florida.</p>',
+    'https://b.example/heat': '<p>Global temperatures in 2024 set a new record according to climate agencies monitoring extreme weather worldwide.</p><p>Heatwaves across Europe and Asia broke records during the summer of 2024 repeatedly.</p>',
+  };
+  const fetchImpl = async (url) => {
+    if (String(url).includes('duckduckgo') || String(url).includes('bing')) {
+      return { ok: true, text: async () =>
+        '<a class="result__a" href="https://a.example/storms">Storms</a>' +
+        '<a class="result__a" href="https://b.example/heat">Heat</a>' };
+    }
+    return { ok: true, text: async () => pages[url] || '' };
+  };
+  const summarize = async (instruction, text) => {
+    calls.push(instruction);
+    if (instruction.startsWith('Combine')) return 'Combined own-words summary of storms and record heat.';
+    return `Own-words page summary: ${text.slice(0, 30)}...`;
+  };
+  const r = await trainFromInternet(brain, 'extreme weather 2024',
+    { fetchImpl, summarize, pages: 4 });
+  assert.ok(r.page_summaries.length >= 1, 'per-page summaries made');
+  assert.equal(r.summary, 'Combined own-words summary of storms and record heat.');
+  assert.ok(calls.some((c) => c.startsWith('Summarize this page')));
+  assert.ok(calls.some((c) => c.startsWith('Combine these page summaries')));
+});

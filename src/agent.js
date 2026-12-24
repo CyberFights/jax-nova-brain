@@ -66,11 +66,15 @@ function createAgent(config = {}, deps = {}) {
       const topic = String(args.topic || '').slice(0, 200);
       if (!topic) throw new Error('web_research needs a topic.');
       const r = await trainFromInternet(brain, topic,
-        { pages: 4, rapidApiKey: config.rapidApiKey || '' });
-      const findings = (r.findings || []).slice(0, 15)
-        .map((f) => `- ${f}`).join('\n');
+        { pages: 4, rapidApiKey: config.rapidApiKey || '',
+          summarize: teacher && teacher.summarize
+            ? (instruction, text) => teacher.summarize(instruction, text)
+            : undefined });
+      const body = r.summary
+        ? `Summary:\n${r.summary}`
+        : `Findings:\n${(r.findings || []).slice(0, 15).map((f) => `- ${f}`).join('\n')}`;
       return `Researched "${topic}": +${r.added} sentences from ${r.pages_read} pages. ` +
-        `Sources: ${(r.sources || []).map((s) => s.domain).join(', ')}\nFindings:\n${findings}`;
+        `Sources: ${(r.sources || []).map((s) => s.domain).join(', ')}\n${body}`;
     }
     if (tool === 'file_list') {
       fs.mkdirSync(workspace, { recursive: true });
@@ -183,7 +187,7 @@ function createAgent(config = {}, deps = {}) {
           args: { path: 'summary.txt',
             content: `Summary: ${job.goal}\n\n` +
               job.steps.filter((x) => x.tool === 'web_research')
-                .map((x) => x.result.split('Findings:\n')[1] || x.result).join('\n') + '\n' },
+                .map((x) => x.result.split(/Summary:\n|Findings:\n/)[1] || x.result).join('\n') + '\n' },
           reason: 'planner unavailable; writing the research summary file' };
       } else {
         plan = { tool: 'done', args: { summary: wrote

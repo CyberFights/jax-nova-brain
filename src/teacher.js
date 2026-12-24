@@ -39,7 +39,11 @@ function createTeacher(config = {}, deps = {}) {
   async function askDirect(userId, message, context = {}) {
     const system = context.planner
       ? 'You are a planning engine. Reply with ONLY one JSON object, no prose, no code fences.'
-      : (context.systemPrompt || DEFAULT_PERSONALITY) + HUMAN_TALK;
+      : context.summarizer
+        ? 'You are a summarizer. Rewrite the material in your own words. ' +
+          'Never copy sentences verbatim. Keep names, dates and numbers exact. ' +
+          'Reply with only the summary, no preamble.'
+        : (context.systemPrompt || DEFAULT_PERSONALITY) + HUMAN_TALK;
     const messages = [{ role: 'system', content: system }];
     if (context.facts) {
       messages.push({ role: 'system', content: `Memory: ${context.facts}` });
@@ -93,7 +97,14 @@ function createTeacher(config = {}, deps = {}) {
     }
     return askWrestleAi(userId, message);
   }
-  return { ask, status: () => ({
+  async function summarize(instruction, text) {
+    if (!enabled) return null;
+    const reply = await ask('__summarizer__',
+      `${instruction}\n\n${String(text || '').slice(0, 12000)}`,
+      { summarizer: true, timeoutMs: 45000, maxTokens: 900 });
+    return reply ? String(reply).trim() : null;
+  }
+  return { ask, summarize, status: () => ({
     enabled,
     configured: Boolean(direct || config.url),
     mode: direct ? 'direct-mistral' : (config.url ? 'wrestle-ai' : 'none'),
