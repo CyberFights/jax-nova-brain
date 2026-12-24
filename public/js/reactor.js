@@ -572,24 +572,34 @@ export class Reactor {
     const h = R * 2.05 * (1 + breathe);
     const w = h * (img.naturalWidth / img.naturalHeight);
     const tilt = this.tiltY * 0.06 + Math.sin(t * 0.45) * 0.015;
+    // Composite figure + scanline offscreen first: 'source-atop' on the
+    // main canvas clips to everything already drawn (bloom, housing,
+    // particles), so the sweep painted a band across the whole HUD.
+    // On its own canvas it clips to the figure's alpha only.
+    if (!this.humanoidCanvas) this.humanoidCanvas = document.createElement('canvas');
+    const off = this.humanoidCanvas;
+    const ow = Math.max(1, Math.ceil(w));
+    const oh = Math.max(1, Math.ceil(h));
+    if (off.width !== ow || off.height !== oh) { off.width = ow; off.height = oh; }
+    const octx = off.getContext('2d');
+    octx.clearRect(0, 0, ow, oh);
+    octx.drawImage(img, 0, 0, ow, oh);
+    const scanY = ((t * 0.14) % 1.15) * oh;
+    octx.globalCompositeOperation = 'source-atop';
+    const grad = octx.createLinearGradient(0, scanY - 26, 0, scanY + 26);
+    grad.addColorStop(0, this.rgba(primary, 0));
+    grad.addColorStop(0.5, this.rgba(primary, 0.35 + this.level * 0.3));
+    grad.addColorStop(1, this.rgba(primary, 0));
+    octx.fillStyle = grad;
+    octx.fillRect(0, scanY - 26, ow, 52);
+    octx.globalCompositeOperation = 'source-over';
     ctx.save();
     ctx.translate(cx, cy + R * 0.08);
     ctx.transform(1, 0, tilt, 1, 0, 0);
     ctx.shadowColor = this.rgba(primary, 0.85);
     ctx.shadowBlur = 34 * pulse;
     ctx.globalAlpha = 0.96;
-    ctx.drawImage(img, -w / 2, -h / 2, w, h);
-    ctx.shadowBlur = 0;
-    // Scanline sweep clipped to the figure
-    const scanY = -h / 2 + ((t * 0.14) % 1.15) * h;
-    ctx.globalCompositeOperation = 'source-atop';
-    const grad = ctx.createLinearGradient(0, scanY - 26, 0, scanY + 26);
-    grad.addColorStop(0, this.rgba(primary, 0));
-    grad.addColorStop(0.5, this.rgba(primary, 0.35 + this.level * 0.3));
-    grad.addColorStop(1, this.rgba(primary, 0));
-    ctx.fillStyle = grad;
-    ctx.fillRect(-w / 2, scanY - 26, w, 52);
-    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(off, -w / 2, -h / 2, w, h);
     ctx.restore();
     // Voice-reactive chest core over the image
     const core = { x: cx + tilt * R, y: cy + R * 0.32 };

@@ -1997,4 +1997,8 @@ test('HUD orb defaults to humanoid form, orb styles still selectable', async () 
   assert.match(reactor, /this\.style = 'humanoid'/);
   assert.match(html, /value="humanoid" selected/);
   assert.match(html, /value="torus"/);
+  // Scanline must composite offscreen: source-atop on the main canvas
+  // clips to bloom/housing too and paints a band across the HUD.
+  assert.match(reactor, /humanoidCanvas/);
+  assert.doesNotMatch(reactor, /^\s*ctx\.globalCompositeOperation = 'source-atop'/m);
 });
