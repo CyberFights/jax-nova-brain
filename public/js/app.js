@@ -423,6 +423,7 @@ $('#autoRunBtn').onclick = async () => {
 refreshAutonomy();
 let agentPendingId = null;
 let agentLatestFile = 'summary.txt';
+let agentViewingFile = false;
 async function refreshAgent() {
   try {
     const data = await (await api('/agent')).json();
@@ -431,34 +432,45 @@ async function refreshAgent() {
     agentLatestFile = data.latest_file || 'summary.txt';
     $('#agentFileBtn').textContent = `view ${agentLatestFile}`;
     $('#agentDownloadBtn').textContent = `download ${agentLatestFile}`;
-    $('#agentStatus').textContent =
+    // The 5s auto-refresh must not wipe a file JJ just opened to read,
+    // nor reset his scroll while he reads an approval preview.
+    if (agentViewingFile) return;
+    const text =
       `tools: ${data.tools.join(', ')}  max ${data.max_steps} steps/job\nfiles: ${(data.files || []).join(', ') || 'none'}\n` +
       (data.jobs.map((j) => `${j.goal} [${j.status}] ${j.steps} steps` +
         (j.pending ? `\n  WAITING APPROVAL: ${j.pending.tool}${j.pending.path ? ' ' + j.pending.path : ''} — ${j.pending.reason}` +
           (j.pending.preview ? `\n  --- preview ---\n${j.pending.preview}` : '') : '') +
         (j.summary ? `\n  ${j.summary}` : '')).join('\n') || 'no goals yet');
-  } catch { $('#agentStatus').textContent = 'locked'; }
+    const box = $('#agentStatus');
+    if (box.textContent !== text) {
+      const scroll = box.scrollTop;
+      box.textContent = text;
+      box.scrollTop = scroll;
+    }
+  } catch { if (!agentViewingFile) $('#agentStatus').textContent = 'locked'; }
 }
 $('#agentGoalBtn').onclick = async () => {
   const goal = $('#agentGoal').value.trim(); if (!goal) return;
-  try { await apiJson('/agent/goal', { goal }); $('#agentGoal').value = ''; refreshAgent(); }
+  try { await apiJson('/agent/goal', { goal }); $('#agentGoal').value = ''; agentViewingFile = false; refreshAgent(); }
   catch (err) { panelError(err); }
 };
 $('#agentAdvanceBtn').onclick = async () => {
   try {
-    $('#agentStatus').textContent = 'working…';
+    agentViewingFile = false; $('#agentStatus').textContent = 'working…';
     await apiJson('/agent/advance', {}); refreshAgent();
   } catch (err) { panelError(err); }
 };
 async function agentDecide(approve) {
   if (!agentPendingId) { $('#agentStatus').textContent = 'nothing waiting approval'; return; }
-  try { await apiJson('/agent/decide', { id: agentPendingId, approve }); refreshAgent(); }
+  try { await apiJson('/agent/decide', { id: agentPendingId, approve }); agentViewingFile = false; refreshAgent(); }
   catch (err) { panelError(err); }
 }
 $('#agentFileBtn').onclick = async () => {
   try {
     const data = await (await api(`/agent/file?path=${encodeURIComponent(agentLatestFile)}`)).json();
+    agentViewingFile = true;
     $('#agentStatus').textContent = data.content || data.error || 'empty';
+    $('#agentStatus').scrollTop = 0;
   } catch (err) { panelError(err); }
 };
 $('#agentDownloadBtn').onclick = async () => {
@@ -467,7 +479,7 @@ $('#agentDownloadBtn').onclick = async () => {
     if (!res.ok) throw new Error(`No ${agentLatestFile} yet.`);
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
-    a.href = url; a.download = agentLatestFile; a.click();
+    a.href = url; a.download = agentLatestFile.split('/').pop(); a.click();
     URL.revokeObjectURL(url);
   } catch (err) { panelError(err); }
 };

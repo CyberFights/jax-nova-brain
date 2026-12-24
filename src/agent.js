@@ -273,11 +273,16 @@ function createAgent(config = {}, deps = {}) {
   }
 
   function listFiles() {
+    // Recursive: file_write may put the summary in a subfolder
+    // (reports/weather.txt), and view/download must still find it
+    // as the newest file instead of pointing at an older top-level one.
     try {
-      return fs.readdirSync(workspace, { withFileTypes: true })
-        .filter((e) => e.isFile())
-        .map((e) => ({ name: e.name,
-          mtime: fs.statSync(path.join(workspace, e.name)).mtimeMs }))
+      const walk = (dir, prefix = '') => fs.readdirSync(dir, { withFileTypes: true })
+        .flatMap((e) => e.isDirectory()
+          ? walk(path.join(dir, e.name), `${prefix}${e.name}/`)
+          : [{ name: `${prefix}${e.name}`,
+              mtime: fs.statSync(path.join(dir, e.name)).mtimeMs }]);
+      return walk(workspace)
         .sort((a, b) => b.mtime - a.mtime).map((e) => e.name);
     } catch { return []; }
   }

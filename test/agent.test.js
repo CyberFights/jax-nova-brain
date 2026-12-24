@@ -2002,3 +2002,28 @@ test('HUD orb defaults to humanoid form, orb styles still selectable', async () 
   assert.match(reactor, /humanoidCanvas/);
   assert.doesNotMatch(reactor, /^\s*ctx\.globalCompositeOperation = 'source-atop'/m);
 });
+
+test('newest file can be nested; viewing it survives auto-refresh', async () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createAgent } = require('../src/agent');
+  const store = memoryStore(); await store.init();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'jax-agent-nested-'));
+  fs.writeFileSync(path.join(workspace, 'summary.txt'), 'old');
+  const agent = createAgent({ workspace, maxSteps: 8 }, {
+    store, brain: {},
+    teacher: { ask: async () => '{"tool":"file_write","args":{"path":"reports/weather.txt","content":"fresh findings"},"reason":"write"}' },
+    trainFromInternet: async () => ({ added: 0, pages_read: 0, sources: [] }),
+  });
+  const job = await agent.addGoal('write reports/weather.txt');
+  await agent.runJob(job.id);
+  await agent.decide(job.id, true);
+  const st = await agent.status();
+  assert.equal(st.latest_file, 'reports/weather.txt');
+  assert.equal(agent.readFile(st.latest_file), 'fresh findings');
+  // HUD: the 5s refresh used to overwrite the opened file (and reset
+  // scroll mid-approval-preview). The guard must stay wired.
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  assert.match(app, /agentViewingFile = true/);
+  assert.match(app, /if \(agentViewingFile\) return;/);
+  assert.match(app, /box\.scrollTop = scroll/);
+});
