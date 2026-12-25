@@ -728,7 +728,7 @@ function createApp(options = {}) {
     const method = req.method;
 
     res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('access-control-allow-headers', 'content-type, authorization');
+    res.setHeader('access-control-allow-headers', 'content-type, authorization, x-admin-password');
     res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     if (method === 'OPTIONS') { res.writeHead(204); return res.end(); }
 
@@ -757,6 +757,7 @@ function createApp(options = {}) {
     if (method === 'GET' && route === '/health') {
       return sendJson(res, 200, {
         ok: true,
+        admin_password_configured: Boolean(config.adminPassword),
         name: 'jax-nova',
         brain: brain.name,
         model: brain.model,
@@ -801,6 +802,27 @@ function createApp(options = {}) {
         console.log(`[ambient] rejected 401 auth_header=${req.headers.authorization ? 'present' : 'missing'} channel=${clean(url.searchParams.get('channel_id'))} format=${clean(url.searchParams.get('format'))}`);
       }
       return sendJson(res, 401, { error: 'Unauthorized.' });
+    }
+
+
+    // Secondary admin password: brain/training/memory/personality/
+    // persona/dataset changes (incl. deletes) need ADMIN_PASSWORD in
+    // the x-admin-password header. Chat, image gen, research and the
+    // research tools stay open as before. Unset = gate off (health
+    // reports it so JJ can confirm it is armed).
+    const adminGated =
+      (method !== 'GET' && /^\/(train|dataset|character|default_personality|autonomy\/(topic|project|run)|sources\/refresh|brain|personality_profile|memory|api\/voice\/(enroll))/.test(route)) ||
+      (method === 'DELETE' && ['/character','/default_personality','/brain','/personality_profile','/personality_profile/memory','/wrestling_chat/personality','/memory','/api/voice'].includes(route)) ||
+      (method === 'PATCH' && route.startsWith('/personality_profile')) ||
+      (method === 'POST' && route === '/personality_profile/restore');
+    if (adminGated && config.adminPassword) {
+      const supplied = Buffer.from(req.headers['x-admin-password'] || '');
+      const expected = Buffer.from(config.adminPassword);
+      const ok = supplied.length === expected.length &&
+        crypto.timingSafeEqual(supplied, expected);
+      if (!ok) return sendJson(res, 403, {
+        error: 'Admin password required for brain/memory/training changes.',
+        code: 'admin_password_required' });
     }
 
     try {

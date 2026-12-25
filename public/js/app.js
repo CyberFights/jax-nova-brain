@@ -254,14 +254,28 @@ function displayCard(title, bodyHtml) {
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
+  const doFetch = () => fetch(path, {
     ...options,
     headers: {
       'content-type': 'application/json',
       ...(state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {}),
+      ...(sessionStorage.getItem('jax.admin')
+        ? { 'x-admin-password': sessionStorage.getItem('jax.admin') } : {}),
       ...(options.headers || {}),
     },
   });
+  let res = await doFetch();
+  if (res.status === 403) {
+    const peek = await res.clone().json().catch(() => ({}));
+    if (peek.code === 'admin_password_required') {
+      const pw = window.prompt('Admin password required to change the brain, memory, training, personalities or datasets:');
+      if (pw) {
+        sessionStorage.setItem('jax.admin', pw);
+        res = await doFetch();
+        if (res.status === 403) sessionStorage.removeItem('jax.admin');
+      }
+    }
+  }
   if (res.status === 401) {
     $('#lock').hidden = false;
     throw new Error('locked — enter the access code (AGENT_API_KEY)');

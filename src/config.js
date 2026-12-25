@@ -28,6 +28,7 @@ function loadConfig(env = process.env) {
     port: int(env.PORT, 8080),
     bodyLimitBytes: int(env.REQUEST_BODY_LIMIT_BYTES, 1024 * 1024),
     agentApiKey: env.AGENT_API_KEY || '',
+    adminPassword: env.ADMIN_PASSWORD || '',
     defaultSystemPrompt: env.DEFAULT_SYSTEM_PROMPT || DEFAULT_PERSONALITY,
     // Existing-database knowledge source (read-only), e.g. Male Cyber
     // Fighters. KNOWLEDGE_MONGODB_URI turns it on.

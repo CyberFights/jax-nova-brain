@@ -2083,3 +2083,36 @@ test('emotion button wired at top level, not inside voice enroll', () => {
   assert.ok(enrollClose > enroll && enrollClose < emotion,
     'voice enroll handler closes before emotion wiring');
 });
+
+test('admin password gates brain/memory/training changes, chat stays open', async (t) => {
+  const { base } = await startApp(t, { ADMIN_PASSWORD: 's3cret-admin' });
+  const post = (route, body, headers = {}) => fetch(base + route, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body) });
+  // gated without / with wrong password
+  for (const [route, body] of [
+    ['/train', { text: 'Jax learns this.' }],
+    ['/train/internet', { query: 'storms' }],
+    ['/default_personality', { user_id: 'jj', system_prompt: 'x' }],
+    ['/character', { user_id: 'jj', name: 'Rex' }],
+    ['/brain/forget_source', { source: 'internet:google' }],
+    ['/personality_profile', { user_id: 'jj', name: 'Rex' }],
+    ['/autonomy/topic', { topic: 'storms' }],
+    ['/dataset/fetch_rows', { name: 'x', rows: 1 }],
+  ]) {
+    assert.equal((await post(route, body)).status, 403, route);
+    assert.equal((await post(route, body, { 'x-admin-password': 'wrong' })).status, 403, route);
+  }
+  assert.equal((await fetch(base + '/memory?user_id=jj', { method: 'DELETE' })).status, 403);
+  assert.equal((await fetch(base + '/brain', { method: 'DELETE' })).status, 403);
+  // correct password passes the gate (train works)
+  const ok = await post('/train', { text: 'The arena lights are bright tonight.' },
+    { 'x-admin-password': 's3cret-admin' });
+  assert.equal(ok.status, 200);
+  // open as before: chat, image gen, research tools
+  assert.equal((await post('/chat', { user_id: 'jj', message: 'hello' })).status, 200);
+  assert.equal((await post('/generate_image', { prompt: 'a wrestler in an arena' })).status, 200);
+  assert.equal((await post('/agent/goal', { goal: 'research storms and write a summary file' })).status, 200);
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.admin_password_configured, true);
+});
