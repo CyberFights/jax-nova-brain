@@ -2044,8 +2044,14 @@ test('research summarizes each page then combines summaries in own words', async
     }
     return { ok: true, text: async () => pages[url] || '' };
   };
+  let inFlight = 0, maxInFlight = 0;
   const summarize = async (instruction, text) => {
     calls.push(instruction);
+    if (!instruction.startsWith('Combine')) {
+      inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 30));
+      inFlight--;
+    }
     if (instruction.startsWith('Combine')) return 'Combined own-words summary of storms and record heat.';
     return `Own-words page summary: ${text.slice(0, 30)}...`;
   };
@@ -2055,6 +2061,7 @@ test('research summarizes each page then combines summaries in own words', async
   assert.equal(r.summary, 'Combined own-words summary of storms and record heat.');
   assert.ok(calls.some((c) => c.startsWith('Summarize this page')));
   assert.ok(calls.some((c) => c.startsWith('Combine these page summaries')));
+  assert.ok(maxInFlight > 1, 'page summaries run together, not stacked end to end');
   // "Instead of pulling lines": raw page sentences must not train
   // underneath the summary — only the own-words summary is learned,
   // and no pulled lines surface as findings.

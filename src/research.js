@@ -378,15 +378,20 @@ async function trainFromInternet(brain, query, options = {}) {
   let pageSummaries = [];
   let summary = '';
   if (typeof options.summarize === 'function' && pageTexts.length) {
-    for (const page of pageTexts) {
+    // Page summaries are independent — run them together, not one
+    // after another, or a 4-page research step stacks four slow
+    // summarizer calls end to end and looks hung. Order is kept
+    // for the combine step; a failed page summary is just dropped.
+    const settled = await Promise.all(pageTexts.map(async (page) => {
       try {
         const s = await options.summarize(
           `Summarize this page about "${query}" in your own words in 3-5 sentences. ` +
           'Cover the key events, facts, dates and numbers.',
           page.sentences.slice(0, 40).join(' '));
-        if (s) pageSummaries.push({ domain: page.domain, summary: s });
-      } catch { /* page summary is best-effort */ }
-    }
+        return s ? { domain: page.domain, summary: s } : null;
+      } catch { return null; /* page summary is best-effort */ }
+    }));
+    pageSummaries = settled.filter(Boolean);
     if (pageSummaries.length) {
       try {
         summary = await options.summarize(
