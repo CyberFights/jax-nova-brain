@@ -1334,3 +1334,52 @@ body.asleep #reactorWrap::after {
 .holo-popup .field { display: block; }
 .holo-popup input, .holo-popup select, .holo-popup button { margin-top: 6px; }
 @media (max-width: 700px) { .cat-grid { grid-template-columns: 1fr 1fr; } }
+
+/* ── Windows 11 theme: bloom wallpaper, acrylic, taskbar ── */
+[data-theme="win11"] {
+  --acc: #4cc2ff; --acc2: #60cdff; --hot: #99ebff;
+  --acc-rgb: 76, 194, 255; --acc2-rgb: 96, 205, 255;
+  --bg: #0a1a33; --bg2: #123a6b;
+  --panel: rgba(32, 32, 32, 0.62); --panel-solid: #202020;
+  --ink: #ffffff; --ink-dim: #c7d7ea;
+  --line: rgba(255, 255, 255, 0.14); --line-soft: rgba(255, 255, 255, 0.08);
+  --grid: rgba(255, 255, 255, 0.03);
+  --radius: 8px; --radius-sm: 6px;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+[data-theme="win11"] body {
+  background:
+    radial-gradient(900px 700px at 72% 38%, rgba(96, 205, 255, 0.55), transparent 62%),
+    radial-gradient(700px 900px at 30% 70%, rgba(0, 90, 200, 0.65), transparent 65%),
+    radial-gradient(500px 500px at 55% 20%, rgba(160, 220, 255, 0.35), transparent 60%),
+    linear-gradient(160deg, #061a3a 0%, #0a3a7a 55%, #06254f 100%);
+}
+[data-theme="win11"] .fx-grid { opacity: 0.08; }
+[data-theme="win11"] .panel {
+  border-radius: 8px;
+  background: rgba(32, 32, 32, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(30px) saturate(1.6);
+  -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+[data-theme="win11"] .panel::before, [data-theme="win11"] .panel::after { display: none; }
+[data-theme="win11"] .dock {
+  border-radius: 0;
+  background: rgba(32, 32, 32, 0.72);
+  border: none; border-top: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(30px) saturate(1.6);
+  -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.35);
+  justify-content: center;
+}
+[data-theme="win11"] .cat-btn, [data-theme="win11"] .mini, [data-theme="win11"] button {
+  border-radius: 6px;
+}
+[data-theme="win11"] .holo-popup {
+  border-radius: 8px;
+  background: rgba(36, 36, 36, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+}
+[data-theme="win11"] .swatch { border-radius: 4px; }

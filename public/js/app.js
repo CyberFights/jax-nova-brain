@@ -27,6 +27,14 @@ const talker = new Talker({
   onState: (s) => setState(s === 'speaking' ? 'speaking' : 'idle'),
 });
 let interimTimer = null;
+// Electron (the Windows 11 desktop app) ships Chromium without Google's
+// speech service, so webkitSpeechRecognition exists but only ever errors
+// ('network') and respawns forever — "Hey Jax" can never hear anything
+// there, and the Scribe fallback never triggers because supported=true.
+// Detect it and route voice-in to push-to-talk Scribe instead. (audio.js
+// stays intact.)
+const isElectron = /Electron\//.test(navigator.userAgent);
+let recogNetErrors = 0;
 const listener = new Listener({
   wakeWords: ['hey jax', 'hey nova', 'jax'],
   onWake: () => setState('listening'),
@@ -53,7 +61,15 @@ const listener = new Listener({
     }
   },
   onStateChange: (s) => { if (s === 'wake') setState('wake'); },
-  onError: () => {},
+  onError: (code) => {
+    // Repeated network/service errors mean recognition is dead in this
+    // shell (Electron) — stop the respawn loop and let the mic button
+    // fall back to Scribe push-to-talk.
+    if (code === 'network' || code === 'service-not-allowed') {
+      recogNetErrors += 1;
+      if (recogNetErrors >= 3) { listener.fatal = true; listener.shouldRun = false; }
+    }
+  },
 });
 try { new MicMeter(); } catch { /* meter optional */ }
 
@@ -200,10 +216,11 @@ async function pushToTalkScribe() {
   }
 }
 function startListening() {
-  if ((!listener.supported || listener.fatal) && elevenAvailable) {
+  if ((isElectron || !listener.supported || listener.fatal) && elevenAvailable) {
     pushToTalkScribe();
     return;
   }
+  if (isElectron) { log('voice in: push-to-talk needs ElevenLabs configured on the server'); return; }
   listener.start();
   setState('listening');
 }
@@ -668,13 +685,17 @@ $('#themeSwatches').addEventListener('click', (e) => {
   const theme = e.target.closest('[data-theme]')?.dataset.theme;
   if (!theme) return;
   document.documentElement.dataset.theme = theme;
+  localStorage.setItem('jax.theme', theme);
   reactor.readColors();
 });
+const savedTheme = localStorage.getItem('jax.theme');
+if (savedTheme) { document.documentElement.dataset.theme = savedTheme; reactor.readColors(); }
 $('#styleSelect').onchange = (e) => { reactor.style = e.target.value; };
 $('#densitySelect').onchange = (e) => { document.documentElement.dataset.density = e.target.value; };
 $('#btnWake').onclick = () => {
   state.wake = !state.wake;
-  if (state.wake) listener.start(); else listener.shouldRun = false;
+  if (state.wake && isElectron) log('voice in: desktop app uses mic button (push-to-talk) — no always-on Hey Jax in Electron');
+  else if (state.wake) listener.start(); else listener.shouldRun = false;
   setState(state.wake ? 'wake' : 'idle');
 };
 $('#btnMute').onclick = () => {
@@ -786,7 +807,8 @@ $('#bootEnter').onclick = () => {
   $('#shell').classList.add('awake');
   $('#boot').classList.add('done');
   setTimeout(() => { $('#boot').hidden = true; }, 900);
-  if (state.wake) listener.start();
+  if (state.wake && !isElectron) listener.start();
+  if (isElectron) log('voice in: desktop app — tap mic to talk (push-to-talk)');
   setState('wake');
 };
 

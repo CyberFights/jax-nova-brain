@@ -738,6 +738,11 @@ test('holographic interface assets serve and voice engine is original', async (t
   // back to Scribe push-to-talk with the access-code header.
   assert.match(app, /optgroup label="ElevenLabs"/);
   assert.match(app, /pushToTalkScribe/);
+  // Electron has no Google speech service: wake listener must not
+  // autostart there and mic must route to Scribe push-to-talk.
+  assert.match(app, /const isElectron/);
+  assert.match(app, /isElectron \|\| !listener\.supported/);
+  assert.match(app, /recogNetErrors >= 3/);
   assert.match(app, /fetch\('\/api\/stt'/);
   assert.match(app, /jax\.voiceEngine/);
   // Header chips must be driven from /health (they sat red forever and
@@ -1797,7 +1802,7 @@ test('HUD controls are category buttons opening holographic popups', async () =>
   assert.match(js, /cat-btn/);
   assert.match(js, /holo-backdrop/);
   assert.match(css, /\.holo-popup/);
-  assert.match(html, /hud\.css\?v=20261223a/);
+  assert.match(html, /hud\.css\?v=[0-9a-z]+/);
   assert.match(html, /app\.js\?v=[0-9a-z]+/);
   // Every brain-panel field still exists for the popup to move.
   for (const id of ['aiTrainBtn', 'autoTopicBtn', 'agentGoalBtn', 'aiStatsBtn']) {
