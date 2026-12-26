@@ -2115,4 +2115,12 @@ test('admin password gates brain/memory/training changes, chat stays open', asyn
   assert.equal((await post('/agent/goal', { goal: 'research storms and write a summary file' })).status, 200);
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.admin_password_configured, true);
+  // The standalone personality page must prompt for the admin password
+  // and retry, like the HUD does — otherwise building a persona there
+  // dead-ends at 403 once the gate is armed.
+  const page = require('fs').readFileSync(
+    require('path').join(__dirname, '..', 'public', 'personality.html'), 'utf8');
+  assert.match(page, /x-admin-password/);
+  assert.match(page, /admin_password_required/);
+  assert.match(page, /sessionStorage\.setItem\('jax\.admin'/);
 });
