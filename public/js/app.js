@@ -379,11 +379,13 @@ $('#aiImageBtn').onclick = async () => {
     user_id: state.user, prompt,
     character: $('#aiCharacter').value.trim() || undefined,
     nsfw: $('#aiNsfw').checked,
+    use_dataset: $('#aiUseDataset').checked,
     reference_pixels: await referencePixels(),
   });
   if (data.image) {
     displayCard('Image', `<img src="${data.image}" alt="" style="max-width:100%" />` +
-      `<small>engine: ${esc(data.engine || '')} · scene: ${esc(data.scene || '')}</small>`);
+      `<small>engine: ${esc(data.engine || '')} · scene: ${esc(data.scene || '')}` +
+      `${data.dataset_reference && data.dataset_reference !== 'not requested' ? ' · database reference: ' + esc(data.dataset_reference) : ''}</small>`);
   } else {
     displayCard('Image', `<p>${esc(data.response || data.error || 'Generation failed.')}</p>`);
   }
@@ -578,7 +580,7 @@ $('#aiDatasetBtn').onclick = async () => {
   try {
     const data = await apiJson('/dataset/fetch', { filter: $('#aiDatasetFilter').value.trim() });
     displayCard('Dataset', `<p>Fetched ${esc(data.shard || '')}: ${data.added ?? 0} images indexed ` +
-      `(${data.total ?? 0} total). Generate with use_dataset for real-photo palettes.</p>`);
+      `(${data.total ?? 0} total). Tick 'use image database references' in Generate image for real-photo palettes.</p>`);
   } catch (err) { displayCard('Dataset', `<p>${esc(err.message)}</p>`); }
 };
 $('#clearDisplay').onclick = () => { $('#displayStack').innerHTML = ''; };

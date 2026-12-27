@@ -1171,7 +1171,7 @@ function createApp(options = {}) {
             character,
             referencePng,
             referencePixels: Array.isArray(body.reference_pixels) ? body.reference_pixels : null,
-            referencePalette: bool(body.use_dataset, false) && !referencePng
+            referencePalette: (bool(body.use_dataset, false) || bool(body.use_database, false) || /\buse_(dataset|database)\b/i.test(prompt)) && !referencePng
               ? dataset.randomPalette() : null,
           });
           return sendJson(res, 200, {
@@ -1179,6 +1179,10 @@ function createApp(options = {}) {
             prompt, seed: result.seed, scene: result.scene, nsfw: result.nsfw,
             character: character ? character.name : null,
             reference_palette: result.reference_palette, engine: result.engine,
+            dataset_reference: result.reference_palette ? 'applied'
+              : ((bool(body.use_dataset, false) || bool(body.use_database, false) ||
+                  /\buse_(dataset|database)\b/i.test(prompt))
+                ? 'none fetched yet — fetch a shard / train image rows first' : 'not requested'),
           });
         } catch (err) {
           return sendJson(res, err.code === 'ADULTS_ONLY' ? 403 : 400, { error: err.message });

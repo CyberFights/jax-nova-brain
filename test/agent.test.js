@@ -2124,3 +2124,20 @@ test('admin password gates brain/memory/training changes, chat stays open', asyn
   assert.match(page, /admin_password_required/);
   assert.match(page, /sessionStorage\.setItem\('jax\.admin'/);
 });
+
+test('image database references: HUD checkbox, use_database alias, prompt token', async (t) => {
+  const { base } = await startApp(t, {});
+  const html = require('fs').readFileSync(
+    require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(html, /id="aiUseDataset"/);
+  assert.match(html, /use image database references/);
+  const gen = async (body) => (await fetch(base + '/generate_image', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'king in a cave', width: 256, height: 256, ...body }),
+  })).json();
+  // Nothing fetched in test env: requested-but-empty must say so, not silently no-op.
+  assert.match((await gen({ use_dataset: true })).dataset_reference, /none fetched/);
+  assert.match((await gen({ use_database: true })).dataset_reference, /none fetched/);
+  assert.match((await gen({ prompt: 'king in a cave use_database' })).dataset_reference, /none fetched/);
+  assert.equal((await gen({})).dataset_reference, 'not requested');
+});
