@@ -8,6 +8,7 @@
  * DISCORD_WEBHOOK_URL, to that webhook. Caps keep it from running away.
  */
 const crypto = require('crypto');
+const { auditBrain } = require('./audit');
 
 function createAutonomy(config = {}, deps = {}) {
   const store = deps.store;
@@ -107,6 +108,20 @@ function createAutonomy(config = {}, deps = {}) {
       const project = state.projects.find((p) => p.status === 'active');
       const step = project && project.steps.find((s) => s.status === 'pending');
       const hasTopic = Boolean(state.topics.length && trainFromInternet && brain);
+      // Nightly brain audit + drift guard, once a day, even with an
+      // empty queue. Report only; forgetting stays JJ's call (admin).
+      if (brain && brain.learnedEntries && state.lastAuditDay !== day) {
+        state.lastAuditDay = day;
+        try {
+          const a = auditBrain(brain.learnedEntries());
+          const line = `nightly audit: ${a.total} learned, ${a.duplicate_count} duplicates, ` +
+            `${a.weak_count} weak, ${a.contradiction_count} contradictions, ` +
+            `drift ${a.drift.score}/100 (${a.drift.verdict})`;
+          state.log = [...(state.log || []), { at: now, summary: line }];
+          await save(state);
+          await report(line);
+        } catch { /* audit is best-effort */ }
+      }
       if (!hasTopic && !(project && step)) {
         // Empty queue: do not burn the interval slot or the daily cap,
         // so the first topic/project added runs on the next tick.
@@ -176,6 +191,7 @@ function createAutonomy(config = {}, deps = {}) {
           } else fresh.projects.push(project);
         }
         fresh.day = state.day;
+        fresh.lastAuditDay = state.lastAuditDay;
         fresh.runsToday = (state.runsToday || 0) + 1;
         fresh.lastRun = now;
         fresh.lastWorkAt = now;

@@ -41,6 +41,8 @@ const { createPhotoEngine } = require('./src/photo');
 const { DatasetLibrary } = require('./src/dataset');
 const { TEXT_DATASETS, IMAGE_DATASETS, trainTextDataset, fetchImageDataset } = require('./src/datasets-registry');
 const { researchAndLearn, trainFromInternet } = require('./src/research');
+const { auditBrain } = require('./src/audit');
+const profiler = require('./src/profiler');
 const human = require('./src/human');
 const language = require('./src/language');
 const { deeplTranslate } = require('./src/deepl');
@@ -619,6 +621,8 @@ function createApp(options = {}) {
     return {
       person_name: saved.person_name,
       person_key: saved.person_key,
+      folder: saved.folder || saved.person_name,
+      folder_path: saved.folder_path || `profiles/${saved.person_name}`,
       profile: saved.profile,
       memories: saved.memories || [],
       system_prompt: saved.system_prompt,
@@ -658,10 +662,18 @@ function createApp(options = {}) {
     }
     profile.person_name = personName;
 
+    const deep = await profiler.deepProfile({
+      text: texts.join('\n\n'), personName,
+      sourceType: asString(body.source_type || 'document').toLowerCase(),
+      base: { profile: { ...profile, big_five: undefined } }, teacher });
     const saved = await store.saveProfile(userId, personName, {
-      profile,
+      profile: { ...profile, evidence: deep.evidence, voice: deep.voice,
+        eras: deep.eras, relationships_map: deep.relationships,
+        contradictions: deep.contradictions, extraction: deep.extraction,
+        big_five: deep.big_five, emotional: deep.emotional,
+        decision_style: deep.decision_style, blind_spots: deep.blind_spots },
       memories,
-      system_prompt: personality.profileSystemPrompt(profile),
+      system_prompt: deep.system_prompt,
       consent: body.consent === undefined ? null : bool(body.consent, false),
     });
     return { status: 200, json: profileResponse(saved) };
@@ -811,7 +823,7 @@ function createApp(options = {}) {
     // research tools stay open as before. Unset = gate off (health
     // reports it so JJ can confirm it is armed).
     const adminGated =
-      (method !== 'GET' && /^\/(train|dataset|character|default_personality|autonomy\/(topic|project|run)|sources\/refresh|brain|personality_profile|memory|api\/voice\/(enroll))/.test(route)) ||
+      (method !== 'GET' && /^\/(train|dataset|character|default_personality|autonomy\/(topic|project|run)|sources\/refresh|brain|document\/|personality_profile|memory|api\/voice\/(enroll))/.test(route)) ||
       (method === 'DELETE' && ['/character','/default_personality','/brain','/personality_profile','/personality_profile/memory','/wrestling_chat/personality','/memory','/api/voice'].includes(route)) ||
       (method === 'PATCH' && route.startsWith('/personality_profile')) ||
       (method === 'POST' && route === '/personality_profile/restore');
@@ -1430,6 +1442,71 @@ function createApp(options = {}) {
         const result = brain.train(texts.join('\n\n'), asString(body.source || 'document'));
         return sendJson(res, 200, { trained: result, ...brain.stats() });
       }
+
+      if (method === 'GET' && route === '/brain/audit') {
+        return sendJson(res, 200, auditBrain(brain.learnedEntries()));
+      }
+      if (method === 'POST' && route === '/brain/audit/forget') {
+        // texts = drift-flagged (remove every copy); duplicates = extra
+        // copies only, the first/original entry stays.
+        const texts = Array.isArray(body.texts) ? body.texts.map(asString) : [];
+        const duplicates = (Array.isArray(body.duplicates) ? body.duplicates.map(asString) : [])
+          .filter((x) => !texts.includes(x));
+        if (!texts.length && !duplicates.length) return sendJson(res, 400, { error: 'Missing texts.' });
+        let removed = 0;
+        if (duplicates.length) removed += (await brain.forgetDuplicates(duplicates)).removed;
+        if (texts.length) removed += (await brain.forgetEntries(texts)).removed;
+        return sendJson(res, 200, { removed, ...brain.stats() });
+      }
+      if (method === 'POST' && route === '/research/report') {
+        const topic = asString(body.topic || body.query).trim();
+        if (!topic) return sendJson(res, 400, { error: 'Missing topic.' });
+        const questions = (Array.isArray(body.questions) && body.questions.length
+          ? body.questions.map(asString).filter(Boolean).slice(0, 5)
+          : [topic]);
+        const sections = []; const allSources = [];
+        for (const q of questions) {
+          const r = await trainFromInternet(brain, q, {
+            pages: 4, rapidApiKey: config.research.rapidApiKey,
+            timeoutMs: config.research.timeoutMs,
+            summarize: teacher.summarize ? (i, t) => teacher.summarize(i, t) : undefined });
+          sections.push({ question: q, summary: r.summary || (r.findings || []).slice(0, 5).join(' '),
+            sources: (r.sources || []).map((x) => x.url) });
+          allSources.push(...(r.sources || []).map((x) => x.url));
+        }
+        const report = `# ${topic}\n\n` + sections.map((x) =>
+          `## ${x.question}\n\n${x.summary}\n\nSources: ${x.sources.join(', ')}`).join('\n\n');
+        return sendJson(res, 200, { topic, report, sections,
+          sources: [...new Set(allSources)] });
+      }
+      if (method === 'POST' && route === '/document/understand') {
+        const texts = [];
+        if (asString(body.text || body.document).trim()) texts.push(asString(body.text || body.document));
+        for (const file of files || []) texts.push(extractText(file));
+        if (!texts.length) return sendJson(res, 400, { error: 'Missing text or file.' });
+        const full = texts.join('\n\n');
+        let summary = '';
+        if (teacher.summarize) {
+          const chunks = [];
+          for (let i = 0; i < full.length && chunks.length < 6; i += 10000) chunks.push(full.slice(i, i + 10000));
+          const parts = [];
+          for (const c of chunks) {
+            const p = await teacher.summarize('Summarize this document section in your own words, key facts exact.', c);
+            if (p) parts.push(p);
+          }
+          summary = parts.length > 1
+            ? (await teacher.summarize('Combine these section summaries into one summary in your own words.', parts.join('\n\n'))) || parts.join('\n\n')
+            : (parts[0] || '');
+        }
+        if (!summary) summary = full.split(/(?<=[.!?])\s+/).slice(0, 5).join(' ');
+        let trained = null;
+        if (bool(body.train, false)) {
+          trained = brain.trainMany(
+            summary.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x.length >= 30),
+            'document-summary');
+        }
+        return sendJson(res, 200, { summary, chars: full.length, trained });
+      }
       if (method === 'GET' && route === '/brain') {
         return sendJson(res, 200, brain.stats());
       }
@@ -1533,6 +1610,75 @@ function createApp(options = {}) {
           return sendJson(res, 404, { error: 'No memory with that id.' });
         }
         return sendJson(res, 200, { deleted: true });
+      }
+
+      if (method === 'POST' && route === '/personality_profile/merge') {
+        const userId = asString(body.user_id).trim();
+        const personName = asString(body.person_name || body.name).trim();
+        const saved = userId && personName ? await store.getProfile(userId, personName) : null;
+        if (!saved) return sendJson(res, 404, { error: 'No profile saved for that person.' });
+        const texts = [];
+        if (asString(body.document || body.text).trim()) texts.push(asString(body.document || body.text));
+        for (const file of files || []) texts.push(extractText(file));
+        if (!texts.length) return sendJson(res, 400, { error: 'Missing document.' });
+        const deep = await profiler.deepProfile({ text: texts.join('\n\n'), personName,
+          sourceType: asString(body.source_type || 'document').toLowerCase(),
+          base: { profile: saved.profile }, teacher });
+        const evidence = profiler.mergeEvidence(saved.profile.evidence, deep.evidence);
+        const profile = { ...saved.profile, evidence, voice: deep.voice,
+          big_five: deep.big_five, emotional: deep.emotional,
+          decision_style: deep.decision_style, blind_spots: deep.blind_spots,
+          versions: [...(saved.profile.versions || []),
+            { at: Date.now(), evidence_count: (saved.profile.evidence || []).length }] };
+        const system_prompt = profiler.compilePrompt({ profile, evidence,
+          voice: deep.voice, erasList: deep.eras, relationships: deep.relationships,
+          examples: deep.examples });
+        const updated = await store.saveProfile(userId, personName,
+          { profile, memories: saved.memories || [], system_prompt });
+        return sendJson(res, 200, profileResponse(updated));
+      }
+      if (method === 'GET' && route === '/personality_profile/export') {
+        const userId = asString(query.user_id).trim();
+        const personName = asString(query.person_name || query.name).trim();
+        const saved = userId && personName ? await store.getProfile(userId, personName) : null;
+        if (!saved) return sendJson(res, 404, { error: 'No profile saved for that person.' });
+        return sendJson(res, 200, { person_name: saved.person_name,
+          system_prompt: saved.system_prompt, profile: saved.profile,
+          memories: saved.memories || [], exported_at: new Date().toISOString() });
+      }
+      if (method === 'POST' && route === '/personality_profile/correct') {
+        const userId = asString(body.user_id).trim();
+        const personName = asString(body.person_name || body.name).trim();
+        const correction = asString(body.correction).trim();
+        const saved = userId && personName ? await store.getProfile(userId, personName) : null;
+        if (!saved || !correction) return sendJson(res, 400, { error: 'Missing profile or correction.' });
+        const profile = { ...saved.profile,
+          corrections: [...(saved.profile.corrections || []), correction].slice(-20) };
+        const system_prompt = profiler.compilePrompt({ profile,
+          evidence: profile.evidence || [], voice: profile.voice,
+          erasList: profile.eras, relationships: profile.relationships_map, examples: [] });
+        const updated = await store.saveProfile(userId, personName,
+          { profile, memories: saved.memories || [], system_prompt });
+        return sendJson(res, 200, profileResponse(updated));
+      }
+      if (method === 'POST' && route === '/personality_profile/cross_check') {
+        const userId = asString(body.user_id).trim();
+        const a = await store.getProfile(userId, asString(body.person_a));
+        const b = await store.getProfile(userId, asString(body.person_b));
+        if (!a || !b) return sendJson(res, 404, { error: 'Both profiles must exist.' });
+        return sendJson(res, 200, profiler.crossCheck(a, b));
+      }
+      if (method === 'POST' && route === '/personality_profile/validate') {
+        const userId = asString(body.user_id).trim();
+        const personName = asString(body.person_name || body.name).trim();
+        const saved = userId && personName ? await store.getProfile(userId, personName) : null;
+        if (!saved) return sendJson(res, 404, { error: 'No profile saved for that person.' });
+        const evidence = (saved.profile && saved.profile.evidence) || [];
+        const quiz = evidence.slice(0, 5).map((e) => ({
+          question: `What do you ${e.kind === 'like' ? 'like' : e.kind === 'dislike' ? 'dislike' : 'believe'} about ${e.claim}?`,
+          expected_claim: e.claim }));
+        if (!Array.isArray(body.answers)) return sendJson(res, 200, { quiz });
+        return sendJson(res, 200, profiler.validatePersona(evidence, body.answers));
       }
       if (method === 'POST' && route === '/personality_profile/restore') {
         const userId = asString(body.user_id).trim();

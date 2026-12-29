@@ -34,6 +34,11 @@
     <input id="user" value="jj">
     <label>Person's name</label>
     <input id="person" placeholder="e.g. Marcus">
+    <label>Source type (diary/journal weighted highest)</label>
+    <select id="sourceType" style="width:100%;background:rgba(0,40,70,.55);color:#dff3ff;border:1px solid rgba(0,200,255,.45);border-radius:8px;padding:10px 12px">
+      <option value="diary">Diary / journal</option><option value="letter">Letters</option>
+      <option value="conversation">Conversations</option><option value="document" selected>Document / other</option>
+    </select>
     <label>Document text</label>
     <textarea id="doc" placeholder="Paste everything you know about them…"></textarea>
     <label>…or upload a file</label>
@@ -87,6 +92,7 @@ document.getElementById('form').addEventListener('submit', async (e) => {
       form.append('user_id', document.getElementById('user').value.trim());
       form.append('person_name', document.getElementById('person').value.trim());
       form.append('replace', document.getElementById('replace').checked);
+      form.append('source_type', document.getElementById('sourceType').value);
       form.append('file', file);
       res = await apiFetch('/personality_profile', { method: 'POST', body: form });
     } else {
@@ -98,13 +104,16 @@ document.getElementById('form').addEventListener('submit', async (e) => {
           person_name: document.getElementById('person').value.trim(),
           document: document.getElementById('doc').value,
           replace: document.getElementById('replace').checked,
+          source_type: document.getElementById('sourceType').value,
         }),
       });
     }
     const data = await res.json();
     out.textContent = res.ok
       ? `Saved persona "${data.person_name}" with ${data.memories.length} memories.\n\n` +
-        JSON.stringify(data.profile, null, 2)
+        `System prompt:\n${data.system_prompt}\n\nEvidence (${(data.profile.evidence||[]).length} claims, ` +
+        `extraction: ${data.profile.extraction}):\n` +
+        (data.profile.evidence||[]).map(e=>`- [${e.kind}] ${e.claim} (${Math.round(e.confidence*100)}%) "${e.quote}"`).join('\n')
       : 'Error: ' + (data.details || data.error || res.status);
   } catch (err) {
     out.textContent = 'Error: ' + err.message;

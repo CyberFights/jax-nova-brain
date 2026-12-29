@@ -190,7 +190,8 @@
         <button class="mini" id="aiInternetBtn" type="button">learn topic</button></div>
       <div class="field"><label>Research (cross-verified)</label>
         <input id="aiResearch" type="text" placeholder="search the internet…" spellcheck="false" />
-        <button class="mini" id="aiResearchBtn" type="button">research</button></div>
+        <button class="mini" id="aiResearchBtn" type="button">research</button>
+        <button class="mini" id="aiReportBtn" type="button">research report with sources</button></div>
       <div class="field"><label>Generate image</label>
         <input id="aiImage" type="text" placeholder="a crowned king in a cave…" spellcheck="false" />
         <input id="aiCharacter" type="text" placeholder="character name (optional)" spellcheck="false" />
@@ -246,9 +247,15 @@
         <button class="mini" id="agentFileBtn" type="button">view summary.txt</button>
         <button class="mini" id="agentDownloadBtn" type="button">download summary.txt</button>
         <pre class="sys-report" id="agentStatus">—</pre></div>
+      <div class="field"><label>Document understanding</label>
+        <input id="aiDocFile" type="file" accept=".txt,.md,.json,.csv,.html,.docx,.pdf" />
+        <label class="lock-label"><input id="aiDocTrain" type="checkbox" /> train on summary (admin)</label>
+        <button class="mini" id="aiDocBtn" type="button">summarize document</button></div>
       <div class="field"><label>Brain stats</label>
         <pre class="sys-report" id="brainStats">—</pre>
-        <button class="mini" id="aiStatsBtn" type="button">refresh</button></div>
+        <button class="mini" id="aiStatsBtn" type="button">refresh</button>
+        <button class="mini" id="aiAuditBtn" type="button">brain audit + drift guard</button>
+        <button class="mini" id="aiAuditForgetBtn" type="button">forget flagged (admin)</button></div>
     </section>
 
     <section class="panel" data-panel="timers">
@@ -398,6 +405,6 @@
 <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
 <script type="module" src="/js/stage3d.js"></script>
-<script type="module" src="/js/app.js?v=20261227a"></script>
+<script type="module" src="/js/app.js?v=20261229a"></script>
 </body>
 </html>

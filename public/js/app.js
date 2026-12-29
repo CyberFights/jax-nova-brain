@@ -257,7 +257,7 @@ async function api(path, options = {}) {
   const doFetch = () => fetch(path, {
     ...options,
     headers: {
-      'content-type': 'application/json',
+      ...(options.body instanceof FormData ? {} : { 'content-type': 'application/json' }),
       ...(state.apiKey ? { authorization: `Bearer ${state.apiKey}` } : {}),
       ...(sessionStorage.getItem('jax.admin')
         ? { 'x-admin-password': sessionStorage.getItem('jax.admin') } : {}),
@@ -422,6 +422,53 @@ async function refreshStats() {
   } catch { $('#brainStats').textContent = 'locked'; return false; }
 }
 $('#aiStatsBtn').onclick = refreshStats;
+let lastAudit = null;
+$('#aiAuditBtn').onclick = async () => {
+  try {
+    lastAudit = await (await api('/brain/audit')).json();
+    $('#brainStats').textContent =
+      `learned ${lastAudit.total} · duplicates ${lastAudit.duplicate_count} · weak ${lastAudit.weak_count}\n` +
+      `contradictions ${lastAudit.contradiction_count} · drift ${lastAudit.drift.score}/100 (${lastAudit.drift.verdict})\n` +
+      `sources: ${JSON.stringify(lastAudit.by_source)}`;
+  } catch (err) { panelError(err); }
+};
+$('#aiAuditForgetBtn').onclick = async () => {
+  if (!lastAudit) { $('#brainStats').textContent = 'run the audit first'; return; }
+  const texts = [...new Set(lastAudit.drift.flagged||[])];
+  const duplicates = [...new Set(lastAudit.duplicates||[])].filter((x) => !texts.includes(x));
+  if (!texts.length && !duplicates.length) { $('#brainStats').textContent = 'nothing flagged to forget'; return; }
+  try {
+    const data = await apiJson('/brain/audit/forget', { texts, duplicates });
+    $('#brainStats').textContent = `forgot ${data.removed} flagged entries`;
+    refreshStats();
+  } catch (err) { panelError(err); }
+};
+$('#aiReportBtn').onclick = async () => {
+  const topic = $('#aiResearch').value.trim();
+  if (!topic) return;
+  setState('thinking');
+  try {
+    const data = await apiJson('/research/report', { topic });
+    displayCard('Research report', `<pre style="white-space:pre-wrap">${esc(data.report || data.error || '')}</pre>`);
+  } catch (err) { panelError(err); }
+  setState('wake');
+};
+$('#aiDocBtn').onclick = async () => {
+  const file = $('#aiDocFile').files?.[0];
+  if (!file) { panelError(new Error('pick a document first')); return; }
+  setState('thinking');
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('train', $('#aiDocTrain').checked ? 'true' : 'false');
+    const res = await api('/document/understand', { method: 'POST', body: form,
+      headers: {} });
+    const data = await res.json();
+    displayCard('Document', `<p>${esc(data.summary || data.error || '')}</p>` +
+      `<small>${data.chars || 0} chars${data.trained ? ' · trained on summary' : ''}</small>`);
+  } catch (err) { panelError(err); }
+  setState('wake');
+};
 async function refreshAutonomy() {
   try {
     const data = await (await api('/autonomy')).json();

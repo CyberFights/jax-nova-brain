@@ -537,6 +537,32 @@ function createBrain(options = {}) {
     return { source, removed, ...stats() };
   }
 
+  function learnedEntries() { return state.learnedKnowledge.map((e) => ({ ...e })); }
+  async function forgetEntries(texts) {
+    const drop = new Set(texts || []);
+    const before = state.learnedKnowledge.length;
+    state.learnedKnowledge = state.learnedKnowledge.filter((e) => !drop.has(e.text));
+    const removed = before - state.learnedKnowledge.length;
+    if (removed) { knowledgeVersion += 1; await persist(); }
+    return { removed, ...stats() };
+  }
+  // Duplicates are copies of a good entry (same answer taught under
+  // different prompts): keep the first copy, drop only the repeats.
+  // forgetEntries on a duplicate text would erase the original too.
+  async function forgetDuplicates(texts) {
+    const dup = new Set(texts || []);
+    const kept = new Set();
+    const before = state.learnedKnowledge.length;
+    state.learnedKnowledge = state.learnedKnowledge.filter((e) => {
+      if (!dup.has(e.text)) return true;
+      if (kept.has(e.text)) return false;
+      kept.add(e.text);
+      return true;
+    });
+    const removed = before - state.learnedKnowledge.length;
+    if (removed) { knowledgeVersion += 1; await persist(); }
+    return { removed, ...stats() };
+  }
   function stats() {
     return {
       brain: 'jax-nova',
@@ -1056,7 +1082,7 @@ function createBrain(options = {}) {
     completion,
     stream,
     train,
-    trainMany,
+    trainMany, learnedEntries, forgetEntries, forgetDuplicates,
     trainPair,
     setExternalKnowledge(entries) { state.externalKnowledge = Array.isArray(entries) ? entries : []; },
     // Top knowledge entries for a message (built-in + learned + database),

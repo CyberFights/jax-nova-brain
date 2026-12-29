@@ -188,6 +188,7 @@ function withBehaviour(backend) {
     async listProfiles(userId) {
       return read(userId, (user) => Object.values(user.profiles).map((p) => ({
         person_name: p.person_name,
+        folder: p.folder || p.person_name,
         memories: (p.memories || []).length,
         updated_at: p.updated_at || null,
       })), []);
@@ -203,6 +204,8 @@ function withBehaviour(backend) {
           ...record,
           person_name: personName,
           person_key: key,
+          folder: String(personName).trim(),
+          folder_path: `profiles/${String(personName).trim()}`,
           revisions,
           updated_at: new Date().toISOString(),
         };

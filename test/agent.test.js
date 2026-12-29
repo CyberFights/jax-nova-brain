@@ -2141,3 +2141,116 @@ test('image database references: HUD checkbox, use_database alias, prompt token'
   assert.match((await gen({ prompt: 'king in a cave use_database' })).dataset_reference, /none fetched/);
   assert.equal((await gen({})).dataset_reference, 'not requested');
 });
+
+test('brain audit, drift guard, research report, document understanding', async (t) => {
+  const { base, brain } = await startApp(t, { ADMIN_PASSWORD: 'adm1n' });
+  const post = (route, body, headers = {}) => fetch(base + route, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body) });
+  const adm = { 'x-admin-password': 'adm1n' };
+  await post('/train', { text: 'The arena holds 5000 fans on a big night. *smiles* As an AI I love wrestling deeply.' }, adm);
+  const audit = await (await fetch(base + '/brain/audit')).json();
+  assert.ok(audit.total >= 1);
+  assert.ok(audit.drift.flagged_count >= 1, 'drift markers flagged');
+  assert.ok(audit.drift.score < 100);
+  // forget flagged needs admin
+  assert.equal((await post('/brain/audit/forget', { texts: audit.drift.flagged })).status, 403);
+  const forgot = await (await post('/brain/audit/forget', { texts: audit.drift.flagged }, adm)).json();
+  assert.ok(forgot.removed >= 1);
+  // forgetting duplicates keeps the original entry
+  brain.trainPair('who holds the belt?', 'Nova holds the belt after the big Toronto main event.');
+  brain.trainPair('belt holder?', 'Nova holds the belt after the big Toronto main event.');
+  const audit2 = await (await fetch(base + '/brain/audit')).json();
+  assert.ok(audit2.duplicates.some((x) => x.includes('Nova holds the belt')));
+  const deduped = await (await post('/brain/audit/forget', { duplicates: audit2.duplicates }, adm)).json();
+  assert.ok(deduped.removed >= 1);
+  const audit3 = await (await fetch(base + '/brain/audit')).json();
+  assert.ok(!audit3.duplicates.some((x) => x.includes('Nova holds the belt')), 'duplicate gone');
+  assert.ok(brain.learnedEntries().some((e) => e.text.includes('Nova holds the belt')), 'original kept');
+  // document understanding gated, summarizes, trains only on request
+  const doc = { text: 'Jax Nova is a wrestler. He won the title in Toronto in 2024. Fans chant his name every night in the arena.' };
+  assert.equal((await post('/document/understand', doc)).status, 403);
+  const understood = await (await post('/document/understand', { ...doc, train: true }, adm)).json();
+  assert.ok(understood.summary.length > 10);
+  assert.ok(understood.trained);
+  // research report shape (network may fail in sandbox: still returns report)
+  const report = await (await post('/research/report', { topic: 'extreme weather' })).json();
+  assert.ok(report.report.includes('# extreme weather'));
+  assert.ok(Array.isArray(report.sources));
+  // HUD controls exist
+  const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  for (const id of ['aiAuditBtn', 'aiReportBtn', 'aiDocBtn']) assert.match(html, new RegExp(id));
+});
+
+test('deep psychological profiling: evidence, voice, eras, compiler, validation', async (t) => {
+  const { base } = await startApp(t, {});
+  const doc = 'Marcus journal 2019. I believe loyalty matters more than gold. ' +
+    'I love the ring and I fear losing my brother. My mother worries every night. ' +
+    'In 2024 I want to win the title clean. Yeah, I hate cheaters. ' +
+    '"We do it the hard way or not at all, that is the rule." I am a stubborn person.';
+  const res = await fetch(base + '/personality_profile', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user_id: 'jj', person_name: 'Marcus', document: doc, source_type: 'diary' }) });
+  const data = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(data));
+  assert.ok(data.profile.evidence.length >= 3, 'evidence extracted');
+  assert.ok(data.profile.evidence.every(e => e.quote && e.confidence > 0), 'every claim quoted');
+  assert.ok(data.profile.voice.style, 'voice fingerprint');
+  assert.ok(data.profile.eras.length >= 1, 'eras');
+  assert.ok(data.profile.relationships_map.some(r => r.role === 'mother'), 'relationship map');
+  assert.match(data.system_prompt, /Core beliefs/);
+  assert.match(data.system_prompt, /Knowledge boundary/);
+  assert.match(data.system_prompt, /hard way/);
+  const quiz = await (await fetch(base + '/personality_profile/validate', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user_id: 'jj', person_name: 'Marcus' }) })).json();
+  assert.ok(quiz.quiz.length >= 1);
+  const scored = await (await fetch(base + '/personality_profile/validate', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user_id: 'jj', person_name: 'Marcus',
+      answers: quiz.quiz.map(q => ({ ...q, answer: q.expected_claim })) }) })).json();
+  assert.equal(scored.score, 100);
+});
+
+test('profiler refinements: big five, merge, export, correct, cross-check', async (t) => {
+  const { base } = await startApp(t, {});
+  const post = (route, body) => fetch(base + route, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const doc = 'Marcus diary. I believe loyalty matters. I love the ring. I fear losing. ' +
+    'My mother worries. I train with discipline every day, careful and planned.';
+  const created = await (await post('/personality_profile',
+    { user_id: 'jj', person_name: 'Marcus', document: doc, source_type: 'diary' })).json();
+  assert.ok(created.profile.big_five.agreeableness.score > 0);
+  assert.ok(created.profile.decision_style);
+  assert.ok(created.profile.blind_spots.unmentioned_topics.length >= 1);
+  assert.match(created.system_prompt, /Blind spots/);
+  const merged = await (await post('/personality_profile/merge',
+    { user_id: 'jj', person_name: 'Marcus', document: 'I believe loyalty matters. I want the title.',
+      source_type: 'letter' })).json();
+  assert.ok(merged.profile.versions.length >= 1);
+  assert.ok(merged.profile.evidence.some(e => (e.mentions || 1) > 1), 'repeat claim confidence merged');
+  const exported = await (await fetch(base +
+    '/personality_profile/export?user_id=jj&person_name=Marcus')).json();
+  assert.match(exported.system_prompt, /You are Marcus/);
+  const corrected = await (await post('/personality_profile/correct',
+    { user_id: 'jj', person_name: 'Marcus', correction: 'never swears in front of mother' })).json();
+  assert.match(corrected.system_prompt, /never swears/);
+  await post('/personality_profile', { user_id: 'jj', person_name: 'Rival',
+    document: 'Rival. I believe loyalty matters. I love the ring.', source_type: 'letter' });
+  const cross = await (await post('/personality_profile/cross_check',
+    { user_id: 'jj', person_a: 'Marcus', person_b: 'Rival' })).json();
+  assert.ok(Array.isArray(cross.shared_claims));
+});
+
+test('profiler saves under full-name folder linked in Mongo record', async (t) => {
+  const { base } = await startApp(t, {});
+  const res = await fetch(base + '/personality_profile', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ user_id: 'jj', person_name: 'Marcus Vale',
+      document: 'Marcus Vale. I believe loyalty matters. I love the ring.', source_type: 'diary' }) });
+  const data = await res.json();
+  assert.equal(data.folder, 'Marcus Vale');
+  assert.equal(data.folder_path, 'profiles/Marcus Vale');
+  const list = await (await fetch(base + '/personality_profiles?user_id=jj')).json();
+  assert.equal(list.profiles[0].folder, 'Marcus Vale');
+});
