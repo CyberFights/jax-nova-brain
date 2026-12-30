@@ -9,7 +9,7 @@ import { Reactor } from './reactor.js?v=20261223i';
 import { Hud } from './hud.js';
 import { Talker, Listener, MicMeter } from './audio.js';
 import { recordVoiceprint } from './voiceprint.js';
-import { readEmotionFromCamera } from './emotion.js';
+import { readEmotionFromCamera } from './emotion.js?v=20261230b';
 
 const $ = (s) => document.querySelector(s);
 const state = {

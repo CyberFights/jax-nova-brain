@@ -18,6 +18,25 @@ function regionStats(data, w, x0, y0, x1, y1) {
     darkCentroidY: dark ? darkY / dark : (y0 + y1) / 2 };
 }
 
+
+/* Own face finder fallback: skin-tone cluster bounding box.
+   FaceDetector exists only on some Chrome builds; Safari/desktop
+   never have it, so faceFound was always false there. */
+export function findFaceBox(data, w, h) {
+  let minX=w,maxX=0,minY=h,maxY=0,count=0;
+  for(let y=0;y<h;y+=2) for(let x=0;x<w;x+=2){
+    const i=(y*w+x)*4, r=data[i], g=data[i+1], b=data[i+2];
+    const skin = r>60 && g>30 && b>15 && r>g && r>b && (r-b)>15 && (r-g)<90
+      && Math.max(r,g,b)-Math.min(r,g,b)>15;
+    if(skin){ count++; if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y; }
+  }
+  const bw=maxX-minX, bh=maxY-minY;
+  if(count<250 || bw<w*0.12 || bh<h*0.18 || bw>w*0.95) return null;
+  // Trim to central face: skin box includes neck/shoulders/hands.
+  const fx=minX+bw*0.12, fw=bw*0.76, fy=minY, fh=Math.min(bh, fw*1.35);
+  return { x:fx, y:fy, width:fw, height:fh };
+}
+
 export async function readEmotionFromCamera(videoEl, seconds = 2.5) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('camera unavailable');
   const stream = await navigator.mediaDevices.getUserMedia(
@@ -26,7 +45,7 @@ export async function readEmotionFromCamera(videoEl, seconds = 2.5) {
     videoEl.srcObject = stream;
     videoEl.hidden = false;
     await videoEl.play();
-    await new Promise((r) => setTimeout(r, seconds * 1000));
+    await new Promise((r) => setTimeout(r, Math.max(seconds, 1.2) * 1000));
     const w = 320, h = Math.round(320 * (videoEl.videoHeight / videoEl.videoWidth || 0.75));
     const canvas = document.createElement('canvas');
     canvas.width = w; canvas.height = h;
@@ -41,6 +60,10 @@ export async function readEmotionFromCamera(videoEl, seconds = 2.5) {
       } catch { /* fall back to centred guide */ }
     }
     const { data } = ctx.getImageData(0, 0, w, h);
+    if (!faceFound) {
+      const found = findFaceBox(data, w, h);
+      if (found) { box = found; faceFound = true; }
+    }
     const fx = Math.round(box.x), fy = Math.round(box.y);
     const fw = Math.round(box.width), fh = Math.round(box.height);
     const at = (rx0, ry0, rx1, ry1) => regionStats(data, w,

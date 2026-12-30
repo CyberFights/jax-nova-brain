@@ -2282,3 +2282,19 @@ test('stt failure surfaces ElevenLabs detail and retries transient 502', async (
     require('path').join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
   assert.match(app, /detail\.error/);
 });
+
+test('own face finder locates skin-tone face without FaceDetector', async () => {
+  const src = require('fs').readFileSync(
+    require('path').join(__dirname, '..', 'public', 'js', 'emotion.js'), 'utf8')
+    .replace('export async function', 'async function')
+    .replace('export function', 'function');
+  const findFaceBox = new Function(src + '; return findFaceBox;')();
+  const w = 320, h = 240, data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < data.length; i += 4) { data[i]=30; data[i+1]=40; data[i+2]=70; data[i+3]=255; }
+  for (let y = 40; y < 190; y++) for (let x = 110; x < 215; x++) {
+    const i = (y*w+x)*4; data[i]=205; data[i+1]=150; data[i+2]=115; }
+  const box = findFaceBox(data, w, h);
+  assert.ok(box && box.width > 50 && box.height > 80, JSON.stringify(box));
+  const empty = new Uint8ClampedArray(w*h*4);
+  assert.equal(findFaceBox(empty, w, h), null);
+});
