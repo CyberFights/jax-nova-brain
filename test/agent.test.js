@@ -2103,6 +2103,18 @@ test('admin password gates brain/memory/training changes, chat stays open', asyn
     assert.equal((await post(route, body)).status, 403, route);
     assert.equal((await post(route, body, { 'x-admin-password': 'wrong' })).status, 403, route);
   }
+  // persona reads (list/read/export) are admin-gated too — they carry
+  // journal evidence quotes; persona chat loads server-side, unaffected
+  for (const route of ['/personality_profiles?user_id=jj',
+    '/personality_profile?user_id=jj&person_name=Rex',
+    '/personality_profile/export?user_id=jj&person_name=Rex']) {
+    assert.equal((await fetch(base + route)).status, 403, route);
+    assert.equal((await fetch(base + route,
+      { headers: { 'x-admin-password': 'wrong' } })).status, 403, route);
+  }
+  const listOk = await fetch(base + '/personality_profiles?user_id=jj',
+    { headers: { 'x-admin-password': 's3cret-admin' } });
+  assert.equal(listOk.status, 200);
   assert.equal((await fetch(base + '/memory?user_id=jj', { method: 'DELETE' })).status, 403);
   assert.equal((await fetch(base + '/brain', { method: 'DELETE' })).status, 403);
   // correct password passes the gate (train works)

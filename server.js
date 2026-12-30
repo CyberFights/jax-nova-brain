@@ -826,7 +826,13 @@ function createApp(options = {}) {
       (method !== 'GET' && /^\/(train|dataset|character|default_personality|autonomy\/(topic|project|run)|sources\/refresh|brain|document\/|personality_profile|memory|api\/voice\/(enroll))/.test(route)) ||
       (method === 'DELETE' && ['/character','/default_personality','/brain','/personality_profile','/personality_profile/memory','/wrestling_chat/personality','/memory','/api/voice'].includes(route)) ||
       (method === 'PATCH' && route.startsWith('/personality_profile')) ||
-      (method === 'POST' && route === '/personality_profile/restore');
+      (method === 'POST' && route === '/personality_profile/restore') ||
+      // Persona reads are gated too: profiles are built from journals/
+      // diaries and carry evidence quotes, so listing, reading or
+      // exporting one needs the admin password, not just the agent key.
+      // Persona chat is unaffected (it loads the profile server-side).
+      (method === 'GET' && ['/personality_profile', '/personality_profiles',
+        '/personality_profile/export'].includes(route));
     if (adminGated && config.adminPassword) {
       const supplied = Buffer.from(req.headers['x-admin-password'] || '');
       const expected = Buffer.from(config.adminPassword);
