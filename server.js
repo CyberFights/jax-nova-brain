@@ -872,6 +872,7 @@ function createApp(options = {}) {
           res.setHeader('x-voice-engine', 'elevenlabs');
           return sendBuffer(res, 200, audio, 'audio/mpeg');
         } catch (err) {
+          console.warn(`[stt] ${err.message} type=${type} bytes=${buf.length}`);
           return sendJson(res, 502, { error: err.message });
         }
       }
@@ -880,6 +881,7 @@ function createApp(options = {}) {
         try {
           return sendJson(res, 200, await eleven.voices());
         } catch (err) {
+          console.warn(`[stt] ${err.message} type=${type} bytes=${buf.length}`);
           return sendJson(res, 502, { error: err.message });
         }
       }
@@ -900,6 +902,7 @@ function createApp(options = {}) {
           const text = await eleven.stt(buf, `speech.${ext}`, type.split(';')[0]);
           return sendJson(res, 200, { text });
         } catch (err) {
+          console.warn(`[stt] ${err.message} type=${type} bytes=${buf.length}`);
           return sendJson(res, 502, { error: err.message });
         }
       }

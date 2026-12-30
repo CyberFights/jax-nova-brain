@@ -2266,3 +2266,19 @@ test('profiler saves under full-name folder linked in Mongo record', async (t) =
   const list = await (await fetch(base + '/personality_profiles?user_id=jj')).json();
   assert.equal(list.profiles[0].folder, 'Marcus Vale');
 });
+
+test('stt failure surfaces ElevenLabs detail and retries transient 502', async (t) => {
+  const { createElevenLabs } = require('../src/elevenlabs');
+  let calls = 0;
+  const eleven = createElevenLabs({ key: 'k' }, { fetchImpl: async () => {
+    calls++;
+    return calls === 1
+      ? { ok: false, status: 502, text: async () => 'upstream' }
+      : { ok: true, status: 200, json: async () => ({ text: 'hello jax' }) };
+  } });
+  assert.equal(await eleven.stt(Buffer.alloc(2000), 'speech.webm', 'audio/webm'), 'hello jax');
+  assert.equal(calls, 2);
+  const app = require('fs').readFileSync(
+    require('path').join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  assert.match(app, /detail\.error/);
+});

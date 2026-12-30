@@ -204,7 +204,10 @@ async function pushToTalkScribe() {
       body: blob,
     });
     if (res.status === 401) { $('#lock').hidden = false; throw new Error('locked'); }
-    if (!res.ok) throw new Error(`stt ${res.status}`);
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      throw new Error(`stt ${res.status}: ${detail.error || 'unknown'}`);
+    }
     const text = ((await res.json()).text || '').trim();
     if (text) sendChat(text);
     else log('voice in: nothing heard');

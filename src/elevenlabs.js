@@ -72,16 +72,22 @@ function createElevenLabs(config = {}, deps = {}) {
   }
 
   async function stt(buffer, filename = 'speech.webm', mimetype = 'audio/webm') {
-    const form = new FormData();
-    form.append('file', new Blob([buffer], { type: mimetype }), filename);
-    form.append('model_id', sttModel);
-    form.append('tag_audio_events', 'false');
-    form.append('diarize', 'false');
-    const res = await fetchImpl(`${EL_BASE}/speech-to-text`, {
-      method: 'POST',
-      headers: { 'xi-api-key': key },
-      body: form,
-    });
+    let res;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const retryForm = new FormData();
+      retryForm.append('file', new Blob([buffer], { type: mimetype }), filename);
+      retryForm.append('model_id', sttModel);
+      retryForm.append('tag_audio_events', 'false');
+      retryForm.append('diarize', 'false');
+      res = await fetchImpl(`${EL_BASE}/speech-to-text`, {
+        method: 'POST',
+        headers: { 'xi-api-key': key },
+        body: retryForm,
+      });
+      if (res.ok || ![429, 500, 502, 503, 504].includes(res.status) || attempt === 1) break;
+      await res.text().catch(() => '');
+      await new Promise((r) => setTimeout(r, 800));
+    }
     if (!res.ok) throw new Error(`ElevenLabs STT ${res.status}: ${(await res.text()).slice(0, 240)}`);
     const data = await res.json();
     return String((data && data.text) || '').trim();
