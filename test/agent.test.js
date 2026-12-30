@@ -2298,3 +2298,12 @@ test('own face finder locates skin-tone face without FaceDetector', async () => 
   const empty = new Uint8ClampedArray(w*h*4);
   assert.equal(findFaceBox(empty, w, h), null);
 });
+
+test('no window.prompt anywhere (Electron unsupported), HUD modal used', async () => {
+  const fs = require('fs'); const path = require('path');
+  for (const f of ['public/js/app.js', 'public/personality.html']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    assert.ok(!/window\.prompt|[^a-zA-Z]prompt\(/.test(src), f);
+    assert.match(src, /hudPrompt/);
+  }
+});

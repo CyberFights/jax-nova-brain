@@ -256,6 +256,31 @@ function displayCard(title, bodyHtml) {
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+
+/* Electron has no native prompt — in-HUD password modal instead. */
+function hudPrompt(message) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'holo-backdrop';
+    wrap.innerHTML = `<div class="holo-popup" role="dialog" aria-label="password">
+      <p style="margin:0 0 12px">${message}</p>
+      <input type="password" autocomplete="current-password"
+        style="width:100%;padding:10px;margin-bottom:12px">
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" data-act="cancel">cancel</button>
+        <button type="button" data-act="ok">unlock</button>
+      </div></div>`;
+    document.body.appendChild(wrap);
+    const input = wrap.querySelector('input');
+    input.focus();
+    const done = (v) => { wrap.remove(); resolve(v); };
+    wrap.querySelector('[data-act="ok"]').onclick = () => done(input.value || null);
+    wrap.querySelector('[data-act="cancel"]').onclick = () => done(null);
+    input.onkeydown = (e) => { if (e.key === 'Enter') done(input.value || null);
+      if (e.key === 'Escape') done(null); };
+  });
+}
+
 async function api(path, options = {}) {
   const doFetch = () => fetch(path, {
     ...options,
@@ -271,7 +296,7 @@ async function api(path, options = {}) {
   if (res.status === 403) {
     const peek = await res.clone().json().catch(() => ({}));
     if (peek.code === 'admin_password_required') {
-      const pw = window.prompt('Admin password required to change the brain, memory, training, personalities or datasets:');
+      const pw = await hudPrompt('Admin password required to change the brain, memory, training, personalities or datasets:');
       if (pw) {
         sessionStorage.setItem('jax.admin', pw);
         res = await doFetch();
