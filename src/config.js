@@ -139,6 +139,11 @@ function loadConfig(env = process.env) {
       maxAttempts: int(env.CODE_FIX_MAX_ATTEMPTS, 3),
       adminOnly: bool(env.CODE_FIX_ADMIN_ONLY, false),
       pythonBin: env.CODE_FIX_PYTHON_BIN || 'python3',
+      // BDFD's $httpPost times out at 35s (wiki changelog), so
+      // format=text requests get a hard server-side budget well
+      // under that: fix rounds stop and the validator error +
+      // code return instead of hanging into BDFD silence.
+      textBudgetMs: int(env.CODE_FIX_TEXT_BUDGET_MS, 25000),
     },
     humanizeDefault: bool(env.RESPONSE_HUMANIZER_ENABLED, true),
   };

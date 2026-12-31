@@ -103,6 +103,14 @@ const KNOWN_FUNCTIONS = [
   'newButton', 'addButton', 'editButton', 'newSelectMenu',
   'addSelectMenuOption', 'editSelectMenu', 'editSelectMenuOption',
   'onInteraction', 'customID', 'newModal', 'addTextInput', 'input',
+  // Components V2 (wiki-checked 2026-12-31; JJ's profile command
+  // uses these — they must not warn/error as unknown)
+  'addContainer', 'addSection', 'addTextDisplay', 'addThumbnail',
+  'addMediaGallery', 'addMediaGalleryItem', 'addActionRow',
+  'addButtonCV2', 'addSeparator', 'addFile', 'addAttachment',
+  'containerSuppressErrors', 'responseMode', 'editComponents',
+  'sendWebhookComponents', 'addStringSelect',
+  'addStringSelectOption', 'addMentionableSelect', 'getUserStatus',
   'linkButton', 'addFile', 'sendComponents', 'deleteFollowUp',
   'onAutoComplete', 'autoCompleteOptionName', 'autoCompleteOptionValue',
   'appendOptionSuggestion', 'slashID', 'registerGuildCommands',
@@ -164,6 +172,14 @@ const ARG_SPECS = {
   croptext: [2, 3], startswith: [2, Infinity], endswith: [2, Infinity],
   dm: [1, Infinity], reply: [0, 2], eval: [1, 1], error: [0, 1],
   userleaderboard: [1, 4], variablescount: [0, 1],
+  // Components V2 signatures (wiki; generous where vacantable
+  // middle args like $addThumbnail[url;;;section] inflate counts)
+  addcontainer: [1, 3], addsection: [1, 2], addtextdisplay: [1, 2],
+  addthumbnail: [1, 4], addmediagallery: [1, 2],
+  addmediagalleryitem: [1, 4], addactionrow: [1, 2],
+  addbuttoncv2: [3, 6], addseparator: [0, 3], addfile: [1, 3],
+  containersuppresserrors: [1, 5], responsemode: [1, 1],
+  editcomponents: [2, 2], getuserstatus: [0, 1],
 };
 
 const BLOCKS = [

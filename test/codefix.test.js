@@ -340,3 +340,76 @@ test('code fix bdfd: unsupported language names all three; text mode segments', 
   const pieces = sent.map((seg) => seg.match(/```bdfd\n([\s\S]*)\n```$/)[1]);
   assert.equal(pieces.join('\n'), code);
 });
+
+test('code fix bdfd: Components V2 profile command validates clean', async (t) => {
+  const base = await startApp(t);
+  const code = [
+    '$nomention',
+    '$onlyIf[$checkContains[$message[1];create;edit;admin]!=true;]',
+    '$deletecommand',
+    '$if[$getUserVar[profile1;$mentioned[1;yes]]!=]',
+    '$textSplit[$getUserVar[profile1;$mentioned[1;yes]];|]',
+    '$addContainer[main;1700fb]',
+    '$addSection[pro;main]',
+    '$addTextDisplay[**Name:** `$splitText[1]` **Currently:** $getUserStatus[$mentioned[1;yes]];pro]',
+    '$addThumbnail[$splitText[9];;;pro]',
+    '$addMediaGallery[container_gallery;main]',
+    '$addMediaGalleryItem[$splitText[1];1;false;container_gallery]',
+    '$addActionRow[profiles;main]',
+    '$addButtonCV2[npr-01-$authorID;1-$var[01];primary;false;;profiles]',
+    '$else',
+    '$addContainer[mainerror;ff0000]',
+    '$addTextDisplay[**no profile yet**;mainerror]',
+    '$endif',
+  ].join('\n');
+  const r = await postFix(base, { code, language: 'bdfd' });
+  assert.equal(r.json.passed, true, r.json.error);
+  assert.equal(r.json.attempts, 0);
+  assert.equal(r.json.warnings, undefined);
+});
+
+test('code fix: deadline budget stops fix rounds instead of hanging', async () => {
+  const { createCodeFix } = require('../src/codefix');
+  const seenTimeouts = [];
+  const teacher = { ask: async (user, prompt, ctx) => {
+    seenTimeouts.push(ctx.timeoutMs);
+    await new Promise((r) => setTimeout(r, 800));
+    return `$sendMessage[still broken ${seenTimeouts.length}`;
+  }, status: () => ({ enabled: true }) };
+  const fixer = createCodeFix({}, { teacher });
+  const started = Date.now();
+  const r = await fixer.fix({ code: '$sendMessage[broken',
+    language: 'bdfd', deadlineMs: 3500, source: 'text' });
+  assert.equal(r.passed, false);
+  assert.equal(r.attempts, 1);
+  assert.match(r.note, /time budget/);
+  assert.ok(seenTimeouts[0] <= 2500, `teacher timeout ${seenTimeouts[0]}`);
+  assert.ok(Date.now() - started < 3500, 'returned inside budget');
+  assert.equal(typeof r.duration_ms, 'number');
+});
+
+test('code fix: [codefix] logging covers arrival, 401 and result', async (t) => {
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  t.after(() => { console.log = original; });
+  const base = await startApp(t, { AGENT_API_KEY: 'test-key' });
+  const headers = { authorization: 'Bearer test-key',
+    'content-type': 'text/plain' };
+  const ok = await fetch(base + '/api/code/fix?format=text',
+    { method: 'POST', headers, body: 'bdfd\n$sendMessage[hi]' });
+  assert.equal(ok.status, 200);
+  await ok.text();
+  const noAuth = await fetch(base + '/api/code/fix?format=text',
+    { method: 'POST', headers: { 'content-type': 'text/plain' },
+      body: 'bdfd\n$sendMessage[hi]' });
+  assert.equal(noAuth.status, 401);
+  await noAuth.text();
+  console.log = original;
+  const log = lines.filter((l) => l.includes('[codefix]')).join('\n');
+  assert.match(log, /\[codefix\] arrival format=text auth_header=present/);
+  assert.match(log, /\[codefix\] language=bdfd code_chars=16/);
+  assert.match(log, /\[codefix\] result language=bdfd passed=true .*segments=1 duration_ms=\d+/);
+  assert.match(log, /\[codefix\] rejected 401 auth_header=missing format=text/);
+  assert.ok(!log.includes('test-key'), 'key never logged');
+});

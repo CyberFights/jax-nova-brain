@@ -158,7 +158,7 @@ function createCodeFix(config = {}, deps = {}) {
   let inFlight = 0;
   const maxConcurrent = Math.max(1, config.maxConcurrent || 2);
 
-  async function askTeacherFix(code, language, test) {
+  async function askTeacherFix(code, language, test, timeoutMs) {
     if (!teacher || typeof teacher.ask !== 'function') return null;
     const bdfdRules = language === 'bdfd'
       ? 'This is BDScript (BDFD Bot Designer for Discord), NOT JavaScript. ' +
@@ -180,7 +180,9 @@ function createCodeFix(config = {}, deps = {}) {
       'no markdown fences. Keep the original intent and behavior; ' +
       'change only what is needed to make it run.';
     const reply = await teacher.ask('__codefix__', prompt,
-      { codefix: true, language, timeoutMs: 30000, maxTokens: 6000 });
+      { codefix: true, language,
+        timeoutMs: Math.max(1000, Math.min(30000, timeoutMs || 30000)),
+        maxTokens: 6000 });
     if (!reply) return null;
     const fixed = extractCode(reply).trim();
     return fixed || null;
@@ -192,7 +194,14 @@ function createCodeFix(config = {}, deps = {}) {
    * attempts (0 = passed as submitted). Throws {status, message}
    * for validation errors the route turns into 400s.
    */
-  async function fix({ code, language } = {}) {
+  async function fix({ code, language, deadlineMs, source } = {}) {
+    const startedAt = Date.now();
+    // Hard wall-clock budget (BDFD text mode passes one well under
+    // its 35s $httpPost timeout). Without it, 3 teacher rounds at
+    // up to 30s each hang past BDFD's limit and JJ sees silence.
+    const budgetMs = deadlineMs > 0 ? deadlineMs : null;
+    const remainingMs = () => budgetMs == null
+      ? Infinity : budgetMs - (Date.now() - startedAt);
     const lang = normalizeLanguage(language);
     if (!String(language || '').trim()) {
       const e = new Error(`Missing language. Supported: ${SUPPORTED.join(', ')}.`);
@@ -224,7 +233,15 @@ function createCodeFix(config = {}, deps = {}) {
       let fixer = current !== original ? 'fence-unwrap' : 'none';
       let note = null;
       while (!test.passed && attempts < maxAttempts && !test.tester_missing) {
-        const candidate = await askTeacherFix(current, lang, test);
+        if (remainingMs() < 3000) {
+          note = 'Ran out of the time budget for this request before ' +
+            'another fix round — returning the code with its real ' +
+            'test error instead of hanging. Retry, or use the HUD/API ' +
+            'for long fixes.';
+          break;
+        }
+        const candidate = await askTeacherFix(current, lang, test,
+          Math.min(30000, remainingMs() - 1000));
         if (!candidate) {
           note = 'No fixer available (Mistral teacher off or unreachable) — ' +
             'returning the code untested-fixed with its real test error.';
@@ -242,6 +259,16 @@ function createCodeFix(config = {}, deps = {}) {
       if (!test.passed && !note && attempts >= maxAttempts) {
         note = `Still failing after ${attempts} fix attempt${attempts === 1 ? '' : 's'}.`;
       }
+      if (!test.passed && source === 'text' && code.length >= 1800) {
+        // Discord caps one message at 2000 chars (4000 with Nitro):
+        // a longer command pasted into !fixcode arrives truncated,
+        // which reads exactly like this — unterminated/unclosed.
+        const hint = 'Note: Discord caps one message at 2000 ' +
+          'characters (4000 with Nitro) — if the original command ' +
+          'is longer, it arrived truncated and cannot validate. ' +
+          'Send it in smaller pieces or use the HUD Code test & fix.';
+        note = note ? `${note} ${hint}` : hint;
+      }
       if (lang === 'bdfd') {
         note = note ? `${note} ${BDFD_STATIC_NOTE}` : BDFD_STATIC_NOTE;
       }
@@ -254,6 +281,7 @@ function createCodeFix(config = {}, deps = {}) {
         test_output: test.output || '',
         error: test.passed ? null : test.error,
         fixer,
+        duration_ms: Date.now() - startedAt,
         ...(test.warnings && test.warnings.length
           ? { warnings: test.warnings } : {}),
         ...(note ? { note } : {}),

@@ -817,9 +817,17 @@ function createApp(options = {}) {
         const clean = (v) => String(v || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'unknown';
         console.log(`[ambient] rejected 401 auth_header=${req.headers.authorization ? 'present' : 'missing'} channel=${clean(url.searchParams.get('channel_id'))} format=${clean(url.searchParams.get('format'))}`);
       }
-      if (route === '/api/code/fix' && url.searchParams.get('format') === 'text') {
-        res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
-        return res.end('❌ Unauthorized — the Authorization: Bearer header is missing or wrong.');
+      if (route === '/api/code/fix') {
+        // Same reason as [ambient] above: a silent !fixcode must be
+        // diagnosable from Railway logs — arrival + auth result,
+        // never the key itself.
+        const headerState = req.headers.authorization ? 'present' : 'missing';
+        const fmt = url.searchParams.get('format') === 'text' ? 'text' : 'json';
+        console.log(`[codefix] rejected 401 auth_header=${headerState} format=${fmt}`);
+        if (fmt === 'text') {
+          res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
+          return res.end('❌ Unauthorized — the Authorization: Bearer header is missing or wrong.');
+        }
       }
       return sendJson(res, 401, { error: 'Unauthorized.' });
     }
@@ -857,7 +865,7 @@ function createApp(options = {}) {
           chat: true, battle: true, ugcw: true, personas: true,
           personality_profiles: true, training: true, learning: true,
           streaming: true, brain: brain.name, model: brain.model,
-          code_fix: { languages: ['javascript', 'python'], bdfd_text: true },
+          code_fix: { languages: ['javascript', 'python', 'bdfd'], bdfd_text: true },
           external_ai: false, qwen_engine: qwen.status(),
           voice: {
             elevenlabs: eleven.configured,
@@ -1009,6 +1017,10 @@ function createApp(options = {}) {
          CODE_FIX_ADMIN_ONLY=true also demands the admin password. */
       if (method === 'POST' && route === '/api/code/fix') {
         const textMode = url.searchParams.get('format') === 'text';
+        const fixStartedAt = Date.now();
+        const headerState = req.headers.authorization ? 'present' : 'missing';
+        console.log(`[codefix] arrival format=${textMode ? 'text' : 'json'} ` +
+          `auth_header=${headerState} body_chars=${raw.length}`);
         const sendText = (status, text) => {
           res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8',
             'cache-control': 'no-store' });
@@ -1039,25 +1051,38 @@ function createApp(options = {}) {
               : { language: rawText.slice(0, nl).trim(), code: rawText.slice(nl + 1) };
           }
         } catch {
+          console.log('[codefix] rejected 400 unparseable body');
           return textMode
             ? sendText(400, '❌ Could not read that. Send: first line = language ' +
-              '(javascript or python), then your code.')
+              '(javascript, python or bdfd), then your code.')
             : sendJson(res, 400, { error: 'Invalid JSON body. Send {"code": "...", "language": "javascript"}.' });
         }
         try {
+          const codeInput = typeof input.code === 'string'
+            ? input.code : asString(input.code);
+          const languageInput = asString(input.language || input.lang);
+          console.log(`[codefix] language=${languageInput.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'missing'} code_chars=${codeInput.length}`);
           const result = await codeFix.fix({
-            code: typeof input.code === 'string' ? input.code : asString(input.code),
-            language: asString(input.language || input.lang),
+            code: codeInput,
+            language: languageInput,
+            // BDFD $httpPost dies at 35s; text mode must answer
+            // well inside that or Discord sees silence.
+            deadlineMs: textMode
+              ? ((config.codeFix && config.codeFix.textBudgetMs) || 25000)
+              : null,
+            source: textMode ? 'text' : 'json',
           });
-          console.log(`[codefix] language=${result.language} passed=${result.passed} ` +
-            `changed=${result.changed} attempts=${result.attempts} fixer=${result.fixer}`);
+          console.log(`[codefix] result language=${result.language} passed=${result.passed} ` +
+            `changed=${result.changed} attempts=${result.attempts} fixer=${result.fixer} ` +
+            `segments=${result.segment_count} duration_ms=${Date.now() - fixStartedAt}`);
           if (textMode) return sendText(200, formatTextResult(result));
           return sendJson(res, 200, { ok: result.passed, ...result });
         } catch (err) {
           const status = err.status || 500;
+          console.log(`[codefix] error status=${status} duration_ms=${Date.now() - fixStartedAt} message=${String(err.message || '').slice(0, 120)}`);
           if (textMode) {
             return sendText(status, status === 400
-              ? `❌ ${err.message} Usage: first line = language (javascript or python), then your code.`
+              ? `❌ ${err.message} Usage: first line = language (javascript, python or bdfd), then your code.`
               : `❌ ${err.message}`);
           }
           return sendJson(res, status, { ok: false, error: err.message });

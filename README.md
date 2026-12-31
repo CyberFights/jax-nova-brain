@@ -562,9 +562,13 @@ the full 20,000-char input cap):
 
 ```
 $nomention
-$httpAddHeader[Authorization;Bearer YOUR_AGENT_API_KEY]
+$httpAddHeader[Authorization;Bearer <AGENT_API_KEY>]
 $httpAddHeader[Content-Type;text/plain]
+$try
 $httpPost[https://jax-nova-brain-production.up.railway.app/api/code/fix?format=text;$message]
+$if[$httpResult==]
+$sendMessage[❌ No reply from Jax (HTTP $httpStatus). Check the agent key in this command matches Railway, then try again.]
+$else
 $textSplit[$httpResult;
 @@@JAX-SEGMENT@@@
 ]
@@ -605,6 +609,10 @@ $endif
 $if[$getTextSplitLength>12]
 $sendMessage[⚠️ More segments than this command sends — grab the full code from the HUD/API.]
 $endif
+$endif
+$catch
+$sendMessage[❌ Jax request failed: $error[message] (HTTP $httpStatus)]
+$endtry
 ```
 
 Then in Discord:
@@ -618,7 +626,23 @@ Then in Discord:
 `javascript` + newline + the code block, exactly the format the
 endpoint wants. Notes: anyone who can run `!fixcode` can get code
 executed in the sandbox — restrict the command/channel in BDFD if
-that matters. A fix can take a few seconds (test + teacher +
-retest, up to 3 rounds); if BDFD times the HTTP call out on long
-fixes, that is the first thing to check. No `$suppressErrors` —
-if something breaks you want to see the error, not silence.
+that matters. No `$suppressErrors` — if something breaks you want
+to see the error, not silence; the snippet wraps the call in
+`$try`/`$catch` and checks for an empty `$httpResult`, reporting
+`$httpStatus` instead of dying silently (all three functions are
+wiki-documented; the exact `$httpStatus` value on a timeout is
+unverified until a live failure shows it).
+
+Timeouts and size — the two ways `!fixcode` used to go silent:
+BDFD's `$httpPost` times out at 35s (wiki changelog), while three
+teacher fix rounds could take far longer, so text-mode requests
+now run under a hard server-side budget (`CODE_FIX_TEXT_BUDGET_MS`,
+default 25000): fix rounds stop inside the budget and the code
+returns with its real test/validator error instead of hanging.
+And Discord caps one message at 2000 characters (4000 with
+Nitro) — a longer command pasted after `!fixcode` arrives
+truncated, fails validation as unterminated/unclosed, and cannot
+be fixed whole; send big commands in pieces or use the HUD.
+Every request logs `[codefix]` lines (arrival, auth result,
+language, code length, result, segments, duration — never the
+key or the code) so Railway logs show whether BDFD sent it.
