@@ -21,6 +21,12 @@
     padding:14px; white-space:pre-wrap; font-size:13px; line-height:1.5; }
   a { color:#7fdcff; }
   .note { color:#8fb8cc; font-size:13px; line-height:1.5; }
+  /* hudPrompt modal (this page does not load hud.css) */
+  .holo-backdrop { position:fixed; inset:0; z-index:90; background:rgba(0,8,20,.62);
+    backdrop-filter:blur(3px); display:flex; align-items:center; justify-content:center; padding:16px; }
+  .holo-popup { width:min(560px,100%); max-height:86vh; overflow-y:auto; border-radius:16px;
+    padding:16px; color:#e8f8ff; background:linear-gradient(160deg,rgba(0,70,130,.88),rgba(0,25,60,.94));
+    border:1px solid rgba(0,220,255,.7); box-shadow:0 0 42px rgba(0,190,255,.45); }
 </style>
 </head>
 <body>

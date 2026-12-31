@@ -2307,3 +2307,18 @@ test('no window.prompt anywhere (Electron unsupported), HUD modal used', async (
     assert.match(src, /hudPrompt/);
   }
 });
+
+test('tts/voices error handlers do not reference stt-only vars; personality modal styled', async () => {
+  const fs = require('fs'); const path = require('path');
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  // type/buf only exist in the /api/stt handler; using them in the tts or
+  // voices catch blocks throws ReferenceError and masks the real
+  // ElevenLabs error behind a failsafe 500.
+  assert.equal((server.match(/console\.warn\(`\[stt\]/g) || []).length, 1);
+  assert.match(server, /console\.warn\(`\[tts\] /);
+  assert.match(server, /console\.warn\(`\[tts voices\] /);
+  const personality = fs.readFileSync(
+    path.join(__dirname, '..', 'public', 'personality.html'), 'utf8');
+  assert.match(personality, /\.holo-backdrop \{/);
+  assert.match(personality, /\.holo-popup \{/);
+});

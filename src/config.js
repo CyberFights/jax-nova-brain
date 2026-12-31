@@ -130,6 +130,16 @@ function loadConfig(env = process.env) {
       codeTimeoutMs: int(env.AGENT_CODE_TIMEOUT_MS, 10000),
       rapidApiKey: env.RAPIDAPI_KEY || '',
     },
+    // Code test-and-fix endpoint (POST /api/code/fix). Bearer agent
+    // key required like every API route; CODE_FIX_ADMIN_ONLY=true
+    // additionally requires the admin password (breaks BDFD use
+    // unless the header is added there too).
+    codeFix: {
+      timeoutMs: int(env.CODE_FIX_TIMEOUT_MS, 5000),
+      maxAttempts: int(env.CODE_FIX_MAX_ATTEMPTS, 3),
+      adminOnly: bool(env.CODE_FIX_ADMIN_ONLY, false),
+      pythonBin: env.CODE_FIX_PYTHON_BIN || 'python3',
+    },
     humanizeDefault: bool(env.RESPONSE_HUMANIZER_ENABLED, true),
   };
 }

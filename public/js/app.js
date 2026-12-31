@@ -481,6 +481,26 @@ $('#aiReportBtn').onclick = async () => {
   } catch (err) { panelError(err); }
   setState('wake');
 };
+$('#codeFixBtn').onclick = async () => {
+  const code = $('#codeFixInput').value;
+  if (!code.trim()) { $('#codeFixStatus').textContent = 'paste some code first'; return; }
+  $('#codeFixStatus').textContent = 'testing…';
+  setState('thinking');
+  try {
+    const data = await apiJson('/api/code/fix',
+      { code, language: $('#codeFixLang').value });
+    if (data.error && !data.fixed_code) throw new Error(data.error);
+    $('#codeFixStatus').textContent =
+      `${data.passed ? '✅ passing' : '❌ still failing'}` +
+      `${data.changed ? ` · fixed in ${data.attempts} attempt(s) via ${data.fixer}` : ' · unchanged'}` +
+      (data.error ? `\n${data.error}` : '') +
+      (data.note ? `\n${data.note}` : '');
+    if (data.fixed_code) $('#codeFixInput').value = data.fixed_code;
+    if (data.test_output) displayCard('Code test output',
+      `<pre style="white-space:pre-wrap">${esc(data.test_output)}</pre>`);
+  } catch (err) { panelError(err); }
+  setState('wake');
+};
 $('#aiDocBtn').onclick = async () => {
   const file = $('#aiDocFile').files?.[0];
   if (!file) { panelError(new Error('pick a document first')); return; }

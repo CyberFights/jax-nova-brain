@@ -37,7 +37,17 @@ function createTeacher(config = {}, deps = {}) {
   const enabled = Boolean(config.enabled && (direct || config.url));
 
   async function askDirect(userId, message, context = {}) {
-    const system = context.planner
+    const system = context.codefix
+      ? 'You are a code repair engine. Reply with ONLY the complete ' +
+        'corrected code — no explanation, no markdown fences. Keep the ' +
+        'original intent; change only what is needed to make it run.' +
+        (context.language === 'bdfd'
+          ? ' The code is BDScript (BDFD): $functionName[arg;arg] syntax, ' +
+            'nested calls, $if/$endif pairing, real BDFD function names ' +
+            'only, $alwaysReply is the every-message trigger (there is no ' +
+            '$alwaysExecute), and never add $suppressErrors as a band-aid.'
+          : '')
+      : context.planner
       ? 'You are a planning engine. Reply with ONLY one JSON object, no prose, no code fences.'
       : context.summarizer
         ? 'You are a summarizer. Rewrite the material in your own words. ' +

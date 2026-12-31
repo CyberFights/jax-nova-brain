@@ -247,6 +247,17 @@
         <button class="mini" id="agentFileBtn" type="button">view summary.txt</button>
         <button class="mini" id="agentDownloadBtn" type="button">download summary.txt</button>
         <pre class="sys-report" id="agentStatus">—</pre></div>
+      <div class="field"><label>Code test &amp; fix</label>
+        <select id="codeFixLang" class="hud-select wide">
+          <option value="javascript">JavaScript</option>
+          <option value="python">Python</option>
+          <option value="bdfd">BDFD (BDScript)</option>
+        </select>
+        <textarea id="codeFixInput" rows="8" spellcheck="false"
+          placeholder="paste code — he tests it, fixes it, retests it"
+          style="width:100%;box-sizing:border-box;font-family:monospace"></textarea>
+        <button class="mini" id="codeFixBtn" type="button">test &amp; fix code</button>
+        <pre class="sys-report" id="codeFixStatus">—</pre></div>
       <div class="field"><label>Document understanding</label>
         <input id="aiDocFile" type="file" accept=".txt,.md,.json,.csv,.html,.docx,.pdf" />
         <label class="lock-label"><input id="aiDocTrain" type="checkbox" /> train on summary (admin)</label>

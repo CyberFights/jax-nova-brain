@@ -21,6 +21,8 @@
  *   GET|DELETE /memory       inspect / clear a user's memory
  *   POST /train              teach the brain from text or a document
  *   GET|DELETE /brain        brain stats / forget learned knowledge
+ *   POST /api/code/fix       test submitted code, fix + retest, return it
+ *                            (?format=text plain-text mode for BDFD)
  *   GET  /health, /api/capabilities, /  (chat UI), /personality (profile UI)
  */
 
@@ -36,6 +38,7 @@ const { createQwenEngine } = require('./src/qwen');
 const { createTeacher } = require('./src/teacher');
 const { createAutonomy } = require('./src/autonomy');
 const { createAgent } = require('./src/agent');
+const { createCodeFix, formatTextResult } = require('./src/codefix');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
 const { DatasetLibrary } = require('./src/dataset');
@@ -105,6 +108,7 @@ function createApp(options = {}) {
       fetchImpl: options.deps && options.deps.fetchImpl });
   const agent = options.agent || createAgent(config.agent || {},
     { store, brain, teacher, trainFromInternet });
+  const codeFix = options.codeFix || createCodeFix(config.codeFix || {}, { teacher });
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
   const eleven = options.eleven || createElevenLabs(config.eleven || {},
@@ -813,6 +817,10 @@ function createApp(options = {}) {
         const clean = (v) => String(v || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'unknown';
         console.log(`[ambient] rejected 401 auth_header=${req.headers.authorization ? 'present' : 'missing'} channel=${clean(url.searchParams.get('channel_id'))} format=${clean(url.searchParams.get('format'))}`);
       }
+      if (route === '/api/code/fix' && url.searchParams.get('format') === 'text') {
+        res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end('❌ Unauthorized — the Authorization: Bearer header is missing or wrong.');
+      }
       return sendJson(res, 401, { error: 'Unauthorized.' });
     }
 
@@ -849,6 +857,7 @@ function createApp(options = {}) {
           chat: true, battle: true, ugcw: true, personas: true,
           personality_profiles: true, training: true, learning: true,
           streaming: true, brain: brain.name, model: brain.model,
+          code_fix: { languages: ['javascript', 'python'], bdfd_text: true },
           external_ai: false, qwen_engine: qwen.status(),
           voice: {
             elevenlabs: eleven.configured,
@@ -872,7 +881,7 @@ function createApp(options = {}) {
           res.setHeader('x-voice-engine', 'elevenlabs');
           return sendBuffer(res, 200, audio, 'audio/mpeg');
         } catch (err) {
-          console.warn(`[stt] ${err.message} type=${type} bytes=${buf.length}`);
+          console.warn(`[tts] ${err.message}`);
           return sendJson(res, 502, { error: err.message });
         }
       }
@@ -881,7 +890,7 @@ function createApp(options = {}) {
         try {
           return sendJson(res, 200, await eleven.voices());
         } catch (err) {
-          console.warn(`[stt] ${err.message} type=${type} bytes=${buf.length}`);
+          console.warn(`[tts voices] ${err.message}`);
           return sendJson(res, 502, { error: err.message });
         }
       }
@@ -993,6 +1002,67 @@ function createApp(options = {}) {
       }
 
       const raw = ['POST', 'PATCH', 'DELETE', 'PUT'].includes(method) ? await readBody(req) : Buffer.alloc(0);
+
+      /* Code test-and-fix: {code, language} JSON, or BDFD text mode
+         (?format=text, plain-text body: first line = language, rest
+         = code, fenced or not). Bearer agent key required above;
+         CODE_FIX_ADMIN_ONLY=true also demands the admin password. */
+      if (method === 'POST' && route === '/api/code/fix') {
+        const textMode = url.searchParams.get('format') === 'text';
+        const sendText = (status, text) => {
+          res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'no-store' });
+          return res.end(text);
+        };
+        if (config.codeFix && config.codeFix.adminOnly && config.adminPassword) {
+          const supplied = Buffer.from(req.headers['x-admin-password'] || '');
+          const expected = Buffer.from(config.adminPassword);
+          const okAdmin = supplied.length === expected.length &&
+            crypto.timingSafeEqual(supplied, expected);
+          if (!okAdmin) return textMode
+            ? sendText(403, '❌ Admin password required for code testing on this server.')
+            : sendJson(res, 403, { error: 'Admin password required for code testing.',
+              code: 'admin_password_required' });
+        }
+        let input = {};
+        const rawText = raw.toString('utf8');
+        const contentType = String(req.headers['content-type'] || '');
+        try {
+          if (contentType.includes('application/x-www-form-urlencoded')) {
+            input = Object.fromEntries(new URLSearchParams(rawText));
+          } else if (rawText.trim().startsWith('{')) {
+            input = JSON.parse(rawText);
+          } else if (rawText.trim()) {
+            const nl = rawText.indexOf('\n');
+            input = nl === -1
+              ? { language: rawText.trim(), code: '' }
+              : { language: rawText.slice(0, nl).trim(), code: rawText.slice(nl + 1) };
+          }
+        } catch {
+          return textMode
+            ? sendText(400, '❌ Could not read that. Send: first line = language ' +
+              '(javascript or python), then your code.')
+            : sendJson(res, 400, { error: 'Invalid JSON body. Send {"code": "...", "language": "javascript"}.' });
+        }
+        try {
+          const result = await codeFix.fix({
+            code: typeof input.code === 'string' ? input.code : asString(input.code),
+            language: asString(input.language || input.lang),
+          });
+          console.log(`[codefix] language=${result.language} passed=${result.passed} ` +
+            `changed=${result.changed} attempts=${result.attempts} fixer=${result.fixer}`);
+          if (textMode) return sendText(200, formatTextResult(result));
+          return sendJson(res, 200, { ok: result.passed, ...result });
+        } catch (err) {
+          const status = err.status || 500;
+          if (textMode) {
+            return sendText(status, status === 400
+              ? `❌ ${err.message} Usage: first line = language (javascript or python), then your code.`
+              : `❌ ${err.message}`);
+          }
+          return sendJson(res, status, { ok: false, error: err.message });
+        }
+      }
 
       const { body, files } = parseBody(req, raw);
       const query = Object.fromEntries(url.searchParams);

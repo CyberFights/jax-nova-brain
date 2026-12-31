@@ -473,3 +473,152 @@ on; without it he researches the goal and says so. Jobs cap at
 `AGENT_MAX_STEPS` (default 8) and persist in Mongo.
 Endpoints: `POST /agent/goal`, `POST /agent/advance`,
 `POST /agent/decide` {id, approve}, `GET /agent`, `GET /agent/jobs`.
+
+## Code test & fix
+
+`POST /api/code/fix` — send code and a language, he tests it for
+real, fixes it when it fails, retests, and returns the fixed code.
+Requires the `Authorization: Bearer <AGENT_API_KEY>` header like
+every API route. Supported languages: `javascript` (aliases `js`,
+`node`), `python` (alias `py`) and `bdfd` (alias `bdscript` —
+BDScript code he tests and fixes, see below) — anything else is a
+400 naming the supported ones. Code cap 20,000 chars.
+
+```json
+POST /api/code/fix
+{"code": "console.log(\"hello\"", "language": "javascript"}
+
+200 {
+  "ok": true, "language": "javascript",
+  "fixed_code": "console.log(\"hello\");",
+  "changed": true, "attempts": 1, "passed": true,
+  "test_output": "hello", "error": null, "fixer": "mistral-teacher"
+}
+```
+
+`attempts` counts fix attempts (0 = passed as submitted). `ok`
+mirrors `passed`; an unfixable snippet still returns 200 with
+`passed: false`, the last code tried, the exact test error and a
+`note` — never a fake success.
+
+How testing works: syntax check first (`node --check` /
+`python3 -m py_compile`), then a sandboxed run in a temp dir with
+a stripped environment (no API keys), empty stdin, output capped,
+hard timeout (`CODE_FIX_TIMEOUT_MS`, default 5000). JavaScript
+also runs under Node's permission model when available (file reads
+limited to the temp dir, no child processes); Python has no
+equivalent flag, so it relies on env stripping + timeout. Because
+submitted code really executes, keep `AGENT_API_KEY` set; set
+`CODE_FIX_ADMIN_ONLY=true` to additionally require the
+`x-admin-password` header (the HUD already sends it; BDFD would
+need that header added too).
+
+Fixing uses the Mistral teacher while it is on (same temporary
+bridge as the planner): code + language + exact test error go in,
+corrected code comes back, retest decides — up to
+`CODE_FIX_MAX_ATTEMPTS` (default 3). With the teacher off or
+unreachable there is no pretend fix: you get the code back with
+`passed: false` and the real error (markdown fences around the
+code are still unwrapped, that's deterministic). HUD: JAX BRAIN →
+Code test & fix. The Docker image installs `python3` so Python
+testing works on Railway too.
+
+BDFD/BDScript as a language: `{"code": "$sendMessage[hi",
+"language": "bdfd"}`. There is no BDScript runtime to execute
+against, so testing is static validation (`src/bdfd.js`): bracket
+balance and nesting (escapes honoured), `$if`/`$endif` (and
+`$try`/`$endtry`, `$async`/`$endasync`) pairing, function names
+against a known-functions list compiled from the BDFD wiki, and
+argument counts for common functions. A near-miss typo
+(`$sendMesage`) or invented name (`$alwaysExecute` — the
+every-message trigger is `$alwaysReply`) is an error with a
+"did you mean" suggestion; a wholly unknown name is only a
+warning (returned in `warnings`), so valid newer/premium
+functions are not false-failed. `$authorOfMessage` (errors on
+non-replies) and `$suppressErrors` also warn. Fixing runs the
+same teacher loop with BDScript-specific rules, and the corrected
+code must pass re-validation. Honesty note: BDFD `passed: true`
+means statically valid per the checker, NOT executed in Discord —
+runtime errors (permissions, missing variables, API failures)
+cannot be caught here; every bdfd response says so in
+`test_output`/`note`.
+
+### From BDFD (Discord)
+
+`POST /api/code/fix?format=text` takes a plain-text body — first
+line is the language, the rest is the code (fenced or not) — and
+replies in plain text ready to post: a status line plus the fixed
+code in a fenced block. Fixed code bigger than one Discord post is
+never truncated — it is segmented into multiple complete messages
+(each under the 2000-char limit including its fence and a
+`part i/N` header, split on line boundaries where possible),
+joined in the response by a `@@@JAX-SEGMENT@@@` separator line
+the BDScript splits on, sending one Discord message per segment.
+The JSON response likewise carries `segments` + `segment_count`
+alongside the full unsegmented `fixed_code`. Errors are plain
+text too. New BDFD command, trigger `!fixcode`, code (BDScript
+has no loop, so segment sends are unrolled — 12 segments covers
+the full 20,000-char input cap):
+
+```
+$nomention
+$httpAddHeader[Authorization;Bearer YOUR_AGENT_API_KEY]
+$httpAddHeader[Content-Type;text/plain]
+$httpPost[https://jax-nova-brain-production.up.railway.app/api/code/fix?format=text;$message]
+$textSplit[$httpResult;
+@@@JAX-SEGMENT@@@
+]
+$sendMessage[$splitText[1]]
+$if[$getTextSplitLength>1]
+$sendMessage[$splitText[2]]
+$endif
+$if[$getTextSplitLength>2]
+$sendMessage[$splitText[3]]
+$endif
+$if[$getTextSplitLength>3]
+$sendMessage[$splitText[4]]
+$endif
+$if[$getTextSplitLength>4]
+$sendMessage[$splitText[5]]
+$endif
+$if[$getTextSplitLength>5]
+$sendMessage[$splitText[6]]
+$endif
+$if[$getTextSplitLength>6]
+$sendMessage[$splitText[7]]
+$endif
+$if[$getTextSplitLength>7]
+$sendMessage[$splitText[8]]
+$endif
+$if[$getTextSplitLength>8]
+$sendMessage[$splitText[9]]
+$endif
+$if[$getTextSplitLength>9]
+$sendMessage[$splitText[10]]
+$endif
+$if[$getTextSplitLength>10]
+$sendMessage[$splitText[11]]
+$endif
+$if[$getTextSplitLength>11]
+$sendMessage[$splitText[12]]
+$endif
+$if[$getTextSplitLength>12]
+$sendMessage[⚠️ More segments than this command sends — grab the full code from the HUD/API.]
+$endif
+```
+
+Then in Discord:
+
+    !fixcode javascript
+    ```js
+    console.log("hello"
+    ```
+
+`$message` is everything after the trigger, so it arrives as
+`javascript` + newline + the code block, exactly the format the
+endpoint wants. Notes: anyone who can run `!fixcode` can get code
+executed in the sandbox — restrict the command/channel in BDFD if
+that matters. A fix can take a few seconds (test + teacher +
+retest, up to 3 rounds); if BDFD times the HTTP call out on long
+fixes, that is the first thing to check. No `$suppressErrors` —
+if something breaks you want to see the error, not silence.

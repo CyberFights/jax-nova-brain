@@ -1,4 +1,6 @@
 FROM node:22-alpine
+# python3: the /api/code/fix endpoint tests Python snippets for real.
+RUN apk add --no-cache python3
 WORKDIR /app
 COPY package.json ./
 # No required dependencies. The optional mongodb driver installs here and
