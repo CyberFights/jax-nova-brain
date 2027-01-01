@@ -7,7 +7,7 @@ const { createApp } = require('../server');
 const { loadConfig } = require('../src/config');
 const { createBrain } = require('../src/brain');
 const { memoryStore } = require('../src/store');
-const { formatTextResult, buildSegments, SEGMENT_SEPARATOR } = require('../src/codefix');
+const { formatTextResult, buildSegments, extractCode, SEGMENT_SEPARATOR } = require('../src/codefix');
 
 async function startApp(t, env = {}, teacher) {
   const config = loadConfig({ BRAIN_FILE: '', ...env });
@@ -217,6 +217,37 @@ test('code fix segmentation: long code splits, never truncates', async (t) => {
   assert.equal(json.json.fixed_code, code);
   assert.equal(json.json.segment_count, json.json.segments.length);
   assert.ok(json.json.segment_count >= 3);
+});
+
+test('code fix fences: embedded code blocks are not truncated or corrupted', async (t) => {
+  // A fence wrapping the whole paste still unwraps.
+  assert.equal(extractCode('```js\nconsole.log(1);\n```'), 'console.log(1);');
+  // Code merely containing a fenced block passes through intact —
+  // matching the embedded fence used to return only its contents.
+  const js = 'const s = "```\\nhello\\n```";\nconsole.log(s);';
+  assert.equal(extractCode(js), js);
+  const bdfd = '$nomention\n$sendMessage[```\nhello\n```]';
+  assert.equal(extractCode(bdfd), bdfd);
+  // Segments never mutate ``` inside the code (a zero-width space
+  // used to be inserted, breaking code copied back into BDFD);
+  // a longer fence wraps it instead and pieces reassemble exactly.
+  const code = '$addTextDisplay[```$splitText[4]```;main]\n' +
+    Array.from({ length: 60 }, (_, i) => `$sendMessage[line ${i} ${'x'.repeat(30)}]`).join('\n');
+  const segments = buildSegments({ language: 'bdfd', passed: true,
+    changed: false, attempts: 0, fixed_code: code, error: null });
+  assert.ok(segments.length >= 2);
+  for (const segment of segments) {
+    assert.ok(segment.length <= 1900, `segment length ${segment.length}`);
+    assert.ok(!segment.includes('\u200b'), 'no zero-width corruption');
+    assert.match(segment, /````bdfd\n[\s\S]*\n````$/);
+  }
+  const pieces = segments.map((seg) => seg.match(/````bdfd\n([\s\S]*)\n````$/)[1]);
+  assert.equal(pieces.join('\n'), code);
+  // End to end: BDFD posting a code block passes unchanged.
+  const base = await startApp(t);
+  const r = await postFix(base, { code: bdfd, language: 'bdfd' });
+  assert.equal(r.json.passed, true);
+  assert.equal(r.json.fixed_code, bdfd);
 });
 
 test('code fix bdfd: valid BDScript passes unchanged', async (t) => {

@@ -49,10 +49,15 @@ function normalizeLanguage(value) {
    fence. Unwrapping it is a deterministic, safe preprocessing step
    (and the only "fix" applied without the teacher). */
 function extractCode(text) {
-  const raw = String(text == null ? '' : text);
-  const fence = raw.match(/```[a-zA-Z0-9_-]*\n([\s\S]*?)\n?```/);
-  if (fence) return fence[1];
-  return raw.replace(/\r\n/g, '\n');
+  const raw = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+  // Only unwrap when the fence wraps the WHOLE input. Code that
+  // merely CONTAINS a fenced block (a BDFD command posting a code
+  // block, a JS string holding markdown) must pass through intact —
+  // matching the first embedded fence would silently truncate it
+  // to the fence's contents and return that fragment as the code.
+  const fence = raw.trim().match(/^(`{3,})[a-zA-Z0-9_-]*\n([\s\S]*?)\n?\1$/);
+  if (fence) return fence[2];
+  return raw;
 }
 
 let permissionFlag; // undefined = unprobed, true/false after
@@ -334,7 +339,14 @@ function buildSegments(result) {
     : `❌ Could not fix it (${result.language}, ${result.attempts} attempt${result.attempts === 1 ? '' : 's'}). ` +
       `Error: ${String(result.error || 'unknown').split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300)}`;
   const note = result.note ? `\n${result.note}` : '';
-  const safeCode = String(result.fixed_code || '').replace(/```/g, '``\u200b`');
+  // Never mutate the code to protect the fence: inserting a
+  // zero-width space into ``` corrupts code JJ copies back (his
+  // profile command's code blocks would break). Discord accepts
+  // longer fences, so out-length the longest backtick run instead.
+  const safeCode = String(result.fixed_code || '');
+  const longestRun = Math.max(0,
+    ...(safeCode.match(/`+/g) || []).map((run) => run.length));
+  const fence = '`'.repeat(Math.max(3, longestRun + 1));
   // Header lengths depend on the segment count, which depends on
   // the budget — iterate until the count is stable.
   let count = 1;
@@ -343,7 +355,7 @@ function buildSegments(result) {
     const headerRoom = Math.max(status.length + note.length,
       `📄 part ${count}/${count} (${result.language})`.length) +
       (count > 1 ? ` (part ${count}/${count})`.length : 0);
-    const budget = SEGMENT_LIMIT - headerRoom - tag.length - 10;
+    const budget = SEGMENT_LIMIT - headerRoom - tag.length - fence.length * 2 - 4;
     pieces = chunkCode(safeCode, Math.max(200, budget));
     if (pieces.length === count) break;
     count = pieces.length;
@@ -353,7 +365,7 @@ function buildSegments(result) {
       ? status + (count > 1 ? ` (part 1/${count})` : '') + note
       : `📄 part ${i + 1}/${count} (${result.language})`;
     const body = piece.endsWith('\n') ? piece.slice(0, -1) : piece;
-    return `${header}\n\`\`\`${tag}\n${body}\n\`\`\``;
+    return `${header}\n${fence}${tag}\n${body}\n${fence}`;
   });
 }
 
