@@ -2419,3 +2419,20 @@ test('qwen image falls back to native DashScope route on 404', async (t) => {
   assert.equal(shot.png.toString(), 'nativepng');
   assert.ok(urls[1].includes('/api/v1/services/aigc/multimodal-generation/generation'));
 });
+
+test('qwen image tries the other region host when a key is rejected', async (t) => {
+  const { createQwenImageEngine } = require('../src/qwen-image');
+  const tried = [];
+  const engine = createQwenImageEngine(
+    { enabled: true, apiKey: 'sk-intl', apiUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+    { fetchImpl: async (url) => { tried.push(url);
+      if (url.includes('dashscope-intl') && url.includes('/images/generations'))
+        return { ok: true, json: async () => ({ data: [{ b64_json:
+          Buffer.from('intlimg').toString('base64') }] }) };
+      if (url.includes('multimodal-generation'))
+        return { ok: false, status: 401, text: async () => 'InvalidApiKey' };
+      return { ok: false, status: 404, text: async () => 'nf' }; } });
+  const shot = await engine.generate({ prompt: 'wrestler', width: 512, height: 512 });
+  assert.equal(shot.png.toString(), 'intlimg');
+  assert.ok(tried.some((u) => u.includes('dashscope-intl')));
+});

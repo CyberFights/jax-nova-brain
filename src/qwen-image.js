@@ -61,20 +61,46 @@ function createQwenImageEngine(config = {}, deps = {}) {
     if (img) return download(img.image);
     throw new Error(`Qwen image (native) returned no image: ${JSON.stringify(data).slice(0, 200)}`);
   }
+  function hostCandidates() {
+    // null = the configured apiUrl untouched; then the two region
+    // origins (a key belongs to exactly one region).
+    const origins = [null];
+    for (const h of ['https://dashscope.aliyuncs.com', 'https://dashscope-intl.aliyuncs.com']) {
+      let origin = null;
+      try { origin = new URL(config.apiUrl || '').origin; } catch { /* ignore */ }
+      if (origin !== h) origins.push(h);
+    }
+    return origins;
+  }
   async function generate(opts) {
     if (!enabled) throw new Error('Qwen image not enabled');
     if (/\b(child|children|minor|underage|teen|kid|schoolgirl|schoolboy|loli|shota)\b/i.test(opts.prompt)) {
       const e = new Error('Adults only.'); e.code = 'ADULTS_ONLY'; throw e;
     }
-    try {
-      const png = await viaCompatible(opts);
-      return { png, seed: opts.seed ?? null, engine: 'qwen-image' };
-    } catch (err) {
-      if (err.status !== 404) throw err;
-      console.warn('Qwen image compatible route 404 — trying DashScope native route');
-      const png = await viaNative(opts);
-      return { png, seed: opts.seed ?? null, engine: 'qwen-image' };
+    // A DashScope key belongs to one region: a 401/404 on one host
+    // means try the next region host (CN vs Intl) before giving up.
+    let lastErr = null;
+    for (const host of hostCandidates()) {
+      const saved = config.apiUrl;
+      if (host) config.apiUrl = `${host}/compatible-mode/v1`;
+      try {
+        const png = await viaCompatible(opts);
+        config.apiUrl = saved;
+        return { png, seed: opts.seed ?? null, engine: 'qwen-image' };
+      } catch (err) {
+        lastErr = err;
+        if (err.status === 404) {
+          try {
+            const png = await viaNative(opts);
+            config.apiUrl = saved;
+            return { png, seed: opts.seed ?? null, engine: 'qwen-image' };
+          } catch (err2) { lastErr = err2; }
+        }
+        config.apiUrl = saved;
+        console.warn(`Qwen image on ${host || 'configured host'} failed (${lastErr.message.slice(0, 80)}) — trying next region`);
+      }
     }
+    throw lastErr || new Error('Qwen image failed on all region hosts');
   }
   return { generate, status: () => ({ ...state }) };
 }
