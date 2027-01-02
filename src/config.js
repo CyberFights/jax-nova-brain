@@ -73,6 +73,13 @@ function loadConfig(env = process.env) {
       referenceStrength: Number(env.PHOTO_REFERENCE_STRENGTH) || 0.55,
       timeoutMs: int(env.PHOTO_TIMEOUT_MS, 600000),
     },
+    qwenImage: {
+      enabled: bool(env.QWEN_IMAGE_ENABLED, Boolean(env.QWEN_API_KEY || env.DASHSCOPE_API_KEY)),
+      apiKey: env.QWEN_API_KEY || env.DASHSCOPE_API_KEY || '',
+      apiUrl: env.QWEN_API_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      model: env.QWEN_IMAGE_MODEL || 'qwen-image',
+      timeoutMs: int(env.QWEN_IMAGE_TIMEOUT_MS, 180000),
+    },
     research: {
       enabled: bool(env.RESEARCH_ENABLED, true),
       auto: bool(env.RESEARCH_AUTO, true),

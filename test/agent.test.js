@@ -2339,3 +2339,44 @@ test('qwen hosted API mode uses key, model and base URL', async () => {
   assert.equal(seen.opts.headers.authorization, 'Bearer sk-test');
   assert.equal(JSON.parse(seen.opts.body).model, 'qwen-max');
 });
+
+test('qwen image engine generates via API and guards minors', async (t) => {
+  const { createQwenImageEngine } = require('../src/qwen-image');
+  let seen;
+  const engine = createQwenImageEngine(
+    { enabled: true, apiKey: 'sk-test', apiUrl: 'https://example.test/v1' },
+    { fetchImpl: async (url, opts) => { seen = { url, opts };
+      return { ok: true, json: async () => ({ data: [{ b64_json:
+        Buffer.from('pngbytes').toString('base64') }] }) }; } });
+  const shot = await engine.generate({ prompt: 'wrestler in arena', width: 1024, height: 1024 });
+  assert.equal(shot.engine, 'qwen-image');
+  assert.equal(seen.url, 'https://example.test/v1/images/generations');
+  assert.equal(JSON.parse(seen.opts.body).model, 'qwen-image');
+  await assert.rejects(() => engine.generate({ prompt: 'a child' }),
+    (e) => e.code === 'ADULTS_ONLY');
+  // server falls back to own renderer when the API errors
+  const { base } = await startApp(t, { qwenImage: createQwenImageEngine(
+    { enabled: true, apiKey: 'sk-test' },
+    { fetchImpl: async () => ({ ok: false, status: 401, text: async () => 'bad key' }) }) });
+  const res = await fetch(base + '/generate_image', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'muscular wrestler in the arena' }) });
+  const data = await res.json();
+  assert.equal(data.engine, 'jax-nova-renderer');
+});
+
+test('nsfw image requests skip filtered hosted API, use own renderer', async (t) => {
+  const { createQwenImageEngine } = require('../src/qwen-image');
+  let apiCalled = false;
+  const { base } = await startApp(t, { qwenImage: createQwenImageEngine(
+    { enabled: true, apiKey: 'sk-test' },
+    { fetchImpl: async () => { apiCalled = true;
+      return { ok: true, json: async () => ({ data: [{ b64_json: 'AAAA' }] }) }; } }) });
+  const post = (body) => fetch(base + '/generate_image', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const nsfw = await (await post({ prompt: 'adult nude wrestler portrait', nsfw: true })).json();
+  assert.equal(nsfw.engine, 'jax-nova-renderer');
+  assert.equal(apiCalled, false);
+  const minor = await post({ prompt: 'nude child', nsfw: true });
+  assert.equal(minor.status, 403);
+});

@@ -41,6 +41,7 @@ const { createAgent } = require('./src/agent');
 const { createCodeFix, formatTextResult } = require('./src/codefix');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
+const { createQwenImageEngine } = require('./src/qwen-image');
 const { DatasetLibrary } = require('./src/dataset');
 const { TEXT_DATASETS, IMAGE_DATASETS, trainTextDataset, fetchImageDataset } = require('./src/datasets-registry');
 const { researchAndLearn, trainFromInternet } = require('./src/research');
@@ -110,6 +111,7 @@ function createApp(options = {}) {
     { store, brain, teacher, trainFromInternet });
   const codeFix = options.codeFix || createCodeFix(config.codeFix || {}, { teacher });
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
+  const qwenImage = options.qwenImage || createQwenImageEngine(config.qwenImage, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
   const eleven = options.eleven || createElevenLabs(config.eleven || {},
     { fetchImpl: options.deps && options.deps.fetchImpl });
@@ -784,6 +786,7 @@ function createApp(options = {}) {
         autonomy: await autonomy.status().catch(() => ({ enabled: false })),
         agent: await agent.status().catch(() => ({ jobs: [] })),
         photo: photo.status(),
+        qwen_image: qwenImage.status(),
         // Lets JJ verify DEEPL_API_KEY registered in Railway without
         // exposing the key itself.
         deepl: {
@@ -1255,6 +1258,32 @@ function createApp(options = {}) {
         const referencePng = body.reference_image
           ? Buffer.from(asString(body.reference_image).replace(/^data:image\/png;base64,/, ''), 'base64')
           : null;
+        const wantNsfw = bool(body.nsfw, false) || /\b(nsfw|nude|naked|erotic)\b/i.test(prompt);
+        const qiStatus = qwenImage.status();
+        // Hosted Qwen-Image is content-filtered: NSFW goes to the local
+        // engines (FLUX sd-server/local, own renderer), which allow
+        // adult NSFW and hard-block minors.
+        if (!wantNsfw && ((qiStatus.enabled && qiStatus.ready && bool(body.use_qwen_image, true)) ||
+            asString(body.engine) === 'qwen-image')) {
+          try {
+            const shot = await qwenImage.generate({
+              prompt: character ? `${prompt}` : prompt,
+              width: parseNumber(body.width, 1024),
+              height: parseNumber(body.height, 1024),
+              seed: body.seed,
+              nsfw: bool(body.nsfw, false),
+              referencePng,
+            });
+            return sendJson(res, 200, {
+              image: `data:image/png;base64,${shot.png.toString('base64')}`,
+              prompt, seed: shot.seed, engine: shot.engine,
+              character: character ? character.name : null,
+            });
+          } catch (err) {
+            if (err.code === 'ADULTS_ONLY') return sendJson(res, 403, { error: err.message });
+            console.warn(`Qwen image failed, falling back: ${err.message}`);
+          }
+        }
         const photoStatus = photo.status();
         if ((photoStatus.enabled && photoStatus.ready && bool(body.use_photo, true)) ||
             asString(body.engine) === 'photo') {
@@ -1855,7 +1884,7 @@ function createApp(options = {}) {
   server.keepAliveTimeout = 61000;
   server.headersTimeout = 62000;
 
-  return { server, config, brain, store, qwen, photo, autonomy, agent, refreshKnowledge, knowledgeState };
+  return { server, config, brain, store, qwen, photo, qwenImage, autonomy, agent, refreshKnowledge, knowledgeState };
 }
 
 if (require.main === module) {
