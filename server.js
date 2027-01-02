@@ -1255,9 +1255,17 @@ function createApp(options = {}) {
           character = await store.getCharacter(asString(body.user_id), asString(body.character));
           if (!character) return sendJson(res, 404, { error: `No saved character named ${body.character}.` });
         }
+        const refMatch = asString(body.reference_image)
+          .match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+        const referenceMime = refMatch ? refMatch[1].toLowerCase() : 'image/png';
         const referencePng = body.reference_image
-          ? Buffer.from(asString(body.reference_image).replace(/^data:image\/png;base64,/, ''), 'base64')
+          ? Buffer.from(refMatch ? refMatch[2]
+              : asString(body.reference_image).replace(/^data:image\/[^;]+;base64,/, ''), 'base64')
           : null;
+        // Local engines decode PNG only; a JPEG reference is for the
+        // hosted Qwen engine, local paths keep reference_pixels.
+        const localReferencePng = referenceMime === 'image/png' ? referencePng : null;
+        let qwenImageError = null;
         const wantNsfw = bool(body.nsfw, false) || /\b(nsfw|nude|naked|erotic)\b/i.test(prompt);
         const qiStatus = qwenImage.status();
         // Hosted Qwen-Image is content-filtered: NSFW goes to the local
@@ -1272,7 +1280,7 @@ function createApp(options = {}) {
               height: parseNumber(body.height, 1024),
               seed: body.seed,
               nsfw: bool(body.nsfw, false),
-              referencePng,
+              referencePng, referenceMime,
             });
             return sendJson(res, 200, {
               image: `data:image/png;base64,${shot.png.toString('base64')}`,
@@ -1281,6 +1289,7 @@ function createApp(options = {}) {
             });
           } catch (err) {
             if (err.code === 'ADULTS_ONLY') return sendJson(res, 403, { error: err.message });
+            qwenImageError = err.message;
             console.warn(`Qwen image failed, falling back: ${err.message}`);
           }
         }
@@ -1295,12 +1304,13 @@ function createApp(options = {}) {
               seed: body.seed,
               nsfw: bool(body.nsfw, false) || /\b(nsfw|nude|naked|erotic)\b/i.test(prompt),
               character,
-              referencePng,
+              referencePng: localReferencePng,
             });
             return sendJson(res, 200, {
               image: `data:image/png;base64,${shot.png.toString('base64')}`,
               prompt, seed: shot.seed, engine: shot.engine,
               character: character ? character.name : null,
+              ...(qwenImageError ? { qwen_image_error: qwenImageError } : {}),
             });
           } catch (err) {
             if (err.code === 'ADULTS_ONLY') return sendJson(res, 403, { error: err.message });
@@ -1314,7 +1324,7 @@ function createApp(options = {}) {
             seed: body.seed,
             nsfw: bool(body.nsfw, false),
             character,
-            referencePng,
+            referencePng: localReferencePng,
             referencePixels: Array.isArray(body.reference_pixels) ? body.reference_pixels : null,
             referencePalette: (bool(body.use_dataset, false) || bool(body.use_database, false) || /\buse_(dataset|database)\b/i.test(prompt)) && !referencePng
               ? dataset.randomPalette() : null,
@@ -1324,6 +1334,7 @@ function createApp(options = {}) {
             prompt, seed: result.seed, scene: result.scene, nsfw: result.nsfw,
             character: character ? character.name : null,
             reference_palette: result.reference_palette, engine: result.engine,
+            ...(qwenImageError ? { qwen_image_error: qwenImageError } : {}),
             dataset_reference: result.reference_palette ? 'applied'
               : ((bool(body.use_dataset, false) || bool(body.use_database, false) ||
                   /\buse_(dataset|database)\b/i.test(prompt))

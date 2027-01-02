@@ -2351,27 +2351,46 @@ test('qwen image engine generates via API and guards minors', async (t) => {
   const shot = await engine.generate({ prompt: 'wrestler in arena', width: 1024, height: 1024 });
   assert.equal(shot.engine, 'qwen-image');
   assert.equal(seen.url, 'https://example.test/v1/images/generations');
-  assert.equal(JSON.parse(seen.opts.body).model, 'qwen-image');
+  // Default model must be a versioned ID the compatible-mode image
+  // API accepts; plain 'qwen-image' is rejected there.
+  assert.equal(JSON.parse(seen.opts.body).model, 'qwen-image-3.5');
   await assert.rejects(() => engine.generate({ prompt: 'a child' }),
     (e) => e.code === 'ADULTS_ONLY');
   // server falls back to own renderer when the API errors
-  const { base } = await startApp(t, { qwenImage: createQwenImageEngine(
-    { enabled: true, apiKey: 'sk-test' },
-    { fetchImpl: async () => ({ ok: false, status: 401, text: async () => 'bad key' }) }) });
+  // Env key + injected fetch: the app's own Qwen-Image engine is
+  // really in the path (passing an engine object as env never was).
+  const { base } = await startApp(t, { QWEN_API_KEY: 'sk-test' },
+    { fetchImpl: async () => ({ ok: false, status: 401, text: async () => 'bad key' }) });
   const res = await fetch(base + '/generate_image', { method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ prompt: 'muscular wrestler in the arena' }) });
   const data = await res.json();
   assert.equal(data.engine, 'jax-nova-renderer');
+  // Fallback must say why Qwen-Image did not answer, not hide it.
+  assert.match(data.qwen_image_error, /401/);
+  // JPEG reference from the HUD reaches Qwen with its real mime type.
+  let seenRef;
+  const refEngine = createQwenImageEngine(
+    { enabled: true, apiKey: 'sk-test' },
+    { fetchImpl: async (url, opts) => { seenRef = JSON.parse(opts.body);
+      return { ok: true, json: async () => ({ data: [{ b64_json: 'AAAA' }] }) }; } });
+  await refEngine.generate({ prompt: 'wrestler', seed: -5,
+    referencePng: Buffer.from('jpg'), referenceMime: 'image/jpeg' });
+  assert.match(seenRef.image, /^data:image\/jpeg;base64,/);
+  assert.equal(seenRef.seed, 0);
+  // Config: image URL override separate from chat, valid default model.
+  const { loadConfig } = require('../src/config');
+  const cfg = loadConfig({ QWEN_API_KEY: 'k',
+    QWEN_IMAGE_API_URL: 'https://ws.example/compatible-mode/v1' });
+  assert.equal(cfg.qwenImage.apiUrl, 'https://ws.example/compatible-mode/v1');
+  assert.equal(cfg.qwenImage.model, 'qwen-image-3.5');
 });
 
 test('nsfw image requests skip filtered hosted API, use own renderer', async (t) => {
-  const { createQwenImageEngine } = require('../src/qwen-image');
   let apiCalled = false;
-  const { base } = await startApp(t, { qwenImage: createQwenImageEngine(
-    { enabled: true, apiKey: 'sk-test' },
+  const { base } = await startApp(t, { QWEN_API_KEY: 'sk-test' },
     { fetchImpl: async () => { apiCalled = true;
-      return { ok: true, json: async () => ({ data: [{ b64_json: 'AAAA' }] }) }; } }) });
+      return { ok: true, json: async () => ({ data: [{ b64_json: 'AAAA' }] }) }; } });
   const post = (body) => fetch(base + '/generate_image', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const nsfw = await (await post({ prompt: 'adult nude wrestler portrait', nsfw: true })).json();
@@ -2379,4 +2398,9 @@ test('nsfw image requests skip filtered hosted API, use own renderer', async (t)
   assert.equal(apiCalled, false);
   const minor = await post({ prompt: 'nude child', nsfw: true });
   assert.equal(minor.status, 403);
+  assert.equal(apiCalled, false);
+  // And a normal prompt really does reach the hosted engine.
+  const normal = await (await post({ prompt: 'muscular wrestler in the arena' })).json();
+  assert.equal(normal.engine, 'qwen-image');
+  assert.equal(apiCalled, true);
 });

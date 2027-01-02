@@ -76,8 +76,12 @@ function loadConfig(env = process.env) {
     qwenImage: {
       enabled: bool(env.QWEN_IMAGE_ENABLED, Boolean(env.QWEN_API_KEY || env.DASHSCOPE_API_KEY)),
       apiKey: env.QWEN_API_KEY || env.DASHSCOPE_API_KEY || '',
-      apiUrl: env.QWEN_API_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      model: env.QWEN_IMAGE_MODEL || 'qwen-image',
+      // Image endpoint may live on a workspace/regional host separate
+      // from chat; QWEN_IMAGE_API_URL wins when set.
+      apiUrl: env.QWEN_IMAGE_API_URL || env.QWEN_API_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      // Compatible-mode image API only accepts versioned model IDs
+      // (qwen-image-3.5 / 3.0 / 2.1 series); plain 'qwen-image' 400s.
+      model: env.QWEN_IMAGE_MODEL || 'qwen-image-3.5',
       timeoutMs: int(env.QWEN_IMAGE_TIMEOUT_MS, 180000),
     },
     research: {

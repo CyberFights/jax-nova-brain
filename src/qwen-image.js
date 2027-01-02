@@ -6,17 +6,20 @@ function createQwenImageEngine(config = {}, deps = {}) {
   const fetchImpl = deps.fetchImpl || fetch;
   const enabled = Boolean(config.enabled && config.apiKey);
   const state = { enabled, ready: enabled,
-    model: config.model || 'qwen-image', mode: 'api', error: null };
-  async function generate({ prompt, width = 1024, height = 1024, seed, nsfw, referencePng }) {
+    model: config.model || 'qwen-image-3.5', mode: 'api', error: null };
+  async function generate({ prompt, width = 1024, height = 1024, seed, nsfw, referencePng, referenceMime }) {
     if (!enabled) throw new Error('Qwen image not enabled');
     if (/\b(child|children|minor|underage|teen|kid|schoolgirl|schoolboy|loli|shota)\b/i.test(prompt)) {
       const e = new Error('Adults only.'); e.code = 'ADULTS_ONLY'; throw e;
     }
     const base = (config.apiUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/$/, '');
+    const clamp = (v) => Math.min(2048, Math.max(256, Math.round(Number(v) || 1024)));
     const body = { model: state.model, prompt, n: 1,
-      size: `${Math.round(width)}x${Math.round(height)}`,
-      ...(seed != null ? { seed: Number(seed) || 0 } : {}) };
-    if (referencePng) body.image = `data:image/png;base64,${referencePng.toString('base64')}`;
+      size: `${clamp(width)}x${clamp(height)}`,
+      ...(seed != null && Number.isFinite(Number(seed))
+        ? { seed: Math.min(2147483647, Math.max(0, Math.floor(Number(seed)))) } : {}) };
+    if (referencePng) body.image =
+      `data:${referenceMime || 'image/png'};base64,${referencePng.toString('base64')}`;
     const res = await fetchImpl(`${base}/images/generations`, {
       method: 'POST',
       headers: { 'content-type': 'application/json',

@@ -398,6 +398,29 @@ async function referencePixels() {
   return [...canvas.getContext('2d').getImageData(0, 0, 48, 48).data]
     .filter((_, i) => i % 4 !== 3);
 }
+async function referenceDataUrl() {
+  const file = $('#aiReference').files?.[0];
+  if (!file) return undefined;
+  try {
+    let bitmap;
+    try { bitmap = await createImageBitmap(file); } catch {
+      bitmap = await new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('reference')); };
+        img.src = url;
+      });
+    }
+    const scale = Math.min(1, 768 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    // JPEG keeps it well under the server's 1 MB body limit.
+    return canvas.toDataURL('image/jpeg', 0.85);
+  } catch { return undefined; }
+}
 $('#aiImageBtn').onclick = async () => {
   const prompt = $('#aiImage').value.trim();
   if (!prompt) return;
@@ -409,11 +432,13 @@ $('#aiImageBtn').onclick = async () => {
     nsfw: $('#aiNsfw').checked,
     use_dataset: $('#aiUseDataset').checked,
     reference_pixels: await referencePixels(),
+    reference_image: await referenceDataUrl(),
   });
   if (data.image) {
     displayCard('Image', `<img src="${data.image}" alt="" style="max-width:100%" />` +
       `<small>engine: ${esc(data.engine || '')} · scene: ${esc(data.scene || '')}` +
-      `${data.dataset_reference && data.dataset_reference !== 'not requested' ? ' · database reference: ' + esc(data.dataset_reference) : ''}</small>`);
+      `${data.dataset_reference && data.dataset_reference !== 'not requested' ? ' · database reference: ' + esc(data.dataset_reference) : ''}` +
+      `${data.qwen_image_error ? ' · Qwen-Image failed, fell back: ' + esc(data.qwen_image_error) : ''}</small>`);
   } else {
     displayCard('Image', `<p>${esc(data.response || data.error || 'Generation failed.')}</p>`);
   }
