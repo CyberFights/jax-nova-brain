@@ -398,8 +398,17 @@ async function referencePixels() {
   return [...canvas.getContext('2d').getImageData(0, 0, 48, 48).data]
     .filter((_, i) => i % 4 !== 3);
 }
-async function referenceDataUrl() {
-  const file = $('#aiReference').files?.[0];
+async function referenceDataUrls() {
+  const files = [...($('#aiReference').files || [])];
+  const out = [];
+  for (const file of files.slice(0, 5)) {
+    const one = await referenceDataUrl(file);
+    if (one) out.push(one);
+  }
+  return out.length ? out : undefined;
+}
+async function referenceDataUrl(onlyFile) {
+  const file = onlyFile || $('#aiReference').files?.[0];
   if (!file) return undefined;
   try {
     let bitmap;
@@ -433,9 +442,11 @@ $('#aiImageBtn').onclick = async () => {
     use_dataset: $('#aiUseDataset').checked,
     reference_pixels: await referencePixels(),
     reference_image: await referenceDataUrl(),
+    reference_images: await referenceDataUrls(),
   });
   if (data.image) {
     displayCard('Image', `<img src="${data.image}" alt="" style="max-width:100%" />` +
+      `<p><a class="mini" href="${data.image}" download="jax-nova-${Date.now()}.png" style="display:inline-block;padding:6px 14px;border:1px solid #22d3ee;border-radius:6px;color:#a5f3fc;text-decoration:none">⬇ save image</a></p>` +
       `<small>engine: ${esc(data.engine || '')} · scene: ${esc(data.scene || '')}` +
       `${data.dataset_reference && data.dataset_reference !== 'not requested' ? ' · database reference: ' + esc(data.dataset_reference) : ''}` +
       `${data.qwen_image_error ? ' · Qwen-Image failed, fell back: ' + esc(data.qwen_image_error) : ''}</small>`);
@@ -444,6 +455,35 @@ $('#aiImageBtn').onclick = async () => {
   }
   } catch (err) { panelError(err); }
   setState('wake');
+};
+$('#aiVideoBtn').onclick = async () => {
+  const prompt = $('#aiImage').value.trim();
+  if (!prompt) return;
+  setState('thinking');
+  try {
+    const task = await apiJson('/generate_video', {
+      prompt, nsfw: $('#aiNsfw').checked,
+      reference_image: await referenceDataUrl(),
+      reference_images: await referenceDataUrls(),
+    });
+    displayCard('Video', `<p>Generating — task ${esc(task.task_id || '')} (${esc(task.model || 'wan')}). Checking…</p>`);
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      try {
+        const st = await (await api('/video_status?task_id=' + encodeURIComponent(task.task_id), { method: 'GET' })).json();
+        if (st.status === 'SUCCEEDED' && st.video_url) {
+          clearInterval(timer);
+          displayCard('Video', `<video src="${esc(st.video_url)}" controls style="max-width:100%"></video>` +
+            `<small>engine: qwen-video · <a href="${esc(st.video_url)}" target="_blank" rel="noopener">open / download</a> (link expires in 24h)</small>`);
+          setState('wake');
+        } else if (['FAILED', 'CANCELED', 'UNKNOWN'].includes(st.status) || Date.now() - started > 600000) {
+          clearInterval(timer);
+          displayCard('Video', `<p>Video ${esc(st.status || 'timed out')}${st.message ? ': ' + esc(st.message) : ''}</p>`);
+          setState('wake');
+        }
+      } catch (err) { clearInterval(timer); panelError(err); setState('wake'); }
+    }, 10000);
+  } catch (err) { panelError(err); setState('wake'); }
 };
 $('#aiSaveCharacterBtn').onclick = async () => {
   const name = $('#aiCharacter').value.trim();

@@ -42,6 +42,7 @@ const { createCodeFix, formatTextResult } = require('./src/codefix');
 const { generateImage, extractCharacter, extractPalette, decodePng } = require('./src/image');
 const { createPhotoEngine } = require('./src/photo');
 const { createQwenImageEngine } = require('./src/qwen-image');
+const { createQwenVideoEngine } = require('./src/qwen-video');
 const { DatasetLibrary } = require('./src/dataset');
 const { TEXT_DATASETS, IMAGE_DATASETS, trainTextDataset, fetchImageDataset } = require('./src/datasets-registry');
 const { researchAndLearn, trainFromInternet } = require('./src/research');
@@ -112,6 +113,7 @@ function createApp(options = {}) {
   const codeFix = options.codeFix || createCodeFix(config.codeFix || {}, { teacher });
   const photo = options.photo || createPhotoEngine(config.photo, options.deps || {});
   const qwenImage = options.qwenImage || createQwenImageEngine(config.qwenImage, options.deps || {});
+  const qwenVideo = options.qwenVideo || createQwenVideoEngine(config.qwenVideo, options.deps || {});
   const dataset = options.dataset || new DatasetLibrary(config.dataset);
   const eleven = options.eleven || createElevenLabs(config.eleven || {},
     { fetchImpl: options.deps && options.deps.fetchImpl });
@@ -787,6 +789,7 @@ function createApp(options = {}) {
         agent: await agent.status().catch(() => ({ jobs: [] })),
         photo: photo.status(),
         qwen_image: qwenImage.status(),
+        qwen_video: qwenVideo.status(),
         // Lets JJ verify DEEPL_API_KEY registered in Railway without
         // exposing the key itself.
         deepl: {
@@ -1275,6 +1278,9 @@ function createApp(options = {}) {
             asString(body.engine) === 'qwen-image')) {
           try {
             const shot = await qwenImage.generate({
+              references: Array.isArray(body.reference_images)
+                ? body.reference_images.map((d) => ({ png: Buffer.from(asString(d).replace(/^data:image\/[a-z]+;base64,/, ''), 'base64'),
+                    mime: (asString(d).match(/^data:(image\/[a-z]+);/) || [])[1] || 'image/png' })).slice(0, 10) : null,
               prompt: character ? `${prompt}` : prompt,
               width: parseNumber(body.width, 1024),
               height: parseNumber(body.height, 1024),
@@ -1343,6 +1349,29 @@ function createApp(options = {}) {
         } catch (err) {
           return sendJson(res, err.code === 'ADULTS_ONLY' ? 403 : 400, { error: err.message });
         }
+      }
+      if (method === 'POST' && route === '/generate_video') {
+        const prompt = asString(body.prompt || body.message).trim();
+        if (!prompt) return sendJson(res, 400, { error: 'Missing prompt.' });
+        const parseRef = (d) => d ? { png: Buffer.from(asString(d).replace(/^data:image\/[a-z]+;base64,/, ''), 'base64'),
+          mime: (asString(d).match(/^data:(image\/[a-z]+);/) || [])[1] || 'image/png' } : null;
+        const refs = Array.isArray(body.reference_images)
+          ? body.reference_images.map(parseRef).filter(Boolean) : [];
+        const single = parseRef(body.reference_image);
+        if (single && !refs.length) refs.push(single);
+        try {
+          const task = await qwenVideo.submit({ prompt,
+            references: refs, referencePng: refs[0]?.png, referenceMime: refs[0]?.mime,
+            duration: parseNumber(body.duration, 5),
+            resolution: asString(body.resolution) || undefined });
+          return sendJson(res, 202, task);
+        } catch (err) {
+          return sendJson(res, err.code === 'ADULTS_ONLY' ? 403 : 400, { error: err.message });
+        }
+      }
+      if (method === 'GET' && route === '/video_status') {
+        try { return sendJson(res, 200, await qwenVideo.poll(asString(query.task_id))); }
+        catch (err) { return sendJson(res, 400, { error: err.message }); }
       }
       if (method === 'GET' && route === '/image') {
         try {
@@ -1895,7 +1924,7 @@ function createApp(options = {}) {
   server.keepAliveTimeout = 61000;
   server.headersTimeout = 62000;
 
-  return { server, config, brain, store, qwen, photo, qwenImage, autonomy, agent, refreshKnowledge, knowledgeState };
+  return { server, config, brain, store, qwen, photo, qwenImage, qwenVideo, autonomy, agent, refreshKnowledge, knowledgeState };
 }
 
 if (require.main === module) {

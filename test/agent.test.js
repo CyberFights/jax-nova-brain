@@ -2436,3 +2436,61 @@ test('qwen image tries the other region host when a key is rejected', async (t) 
   assert.equal(shot.png.toString(), 'intlimg');
   assert.ok(tried.some((u) => u.includes('dashscope-intl')));
 });
+
+test('qwen video: submit with reference, poll to success, guards', async (t) => {
+  const { createQwenVideoEngine } = require('../src/qwen-video');
+  const calls = [];
+  const fakeFetch = async (url, opts) => { calls.push({ url, opts });
+    if (url.includes('video-synthesis')) return { ok: true, json: async () => ({
+      output: { task_id: 'task-1', task_status: 'PENDING' } }) };
+    return { ok: true, json: async () => ({ output: { task_status: 'SUCCEEDED',
+      video_url: 'https://cdn.test/v.mp4' } }) }; };
+  const engine = createQwenVideoEngine(
+    { enabled: true, apiKey: 'sk-test', apiUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+    { fetchImpl: fakeFetch });
+  const task = await engine.submit({ prompt: 'wrestler raises his belt',
+    referencePng: Buffer.from('frame'), referenceMime: 'image/jpeg' });
+  assert.equal(task.task_id, 'task-1');
+  const submitBody = JSON.parse(calls[0].opts.body);
+  assert.equal(submitBody.model, 'wan2.6-i2v-flash');
+  assert.match(submitBody.input.img_url, /^data:image\/jpeg;base64,/);
+  assert.equal(calls[0].opts.headers['x-dashscope-async'], 'enable');
+  const done = await engine.poll('task-1');
+  assert.equal(done.video_url, 'https://cdn.test/v.mp4');
+  await assert.rejects(() => engine.submit({ prompt: 'child dancing' }),
+    (e) => e.code === 'ADULTS_ONLY');
+  await assert.rejects(() => engine.submit({ prompt: 'nude adult dancing' }),
+    (e) => e.code === 'NSFW_HOSTED');
+  // server endpoints
+  const { base } = await startApp(t, { QWEN_API_KEY: 'sk-test' }, { fetchImpl: fakeFetch });
+  const res = await fetch(base + '/generate_video', { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'arena entrance walk' }) });
+  assert.equal(res.status, 202);
+  const st = await (await fetch(base + '/video_status?task_id=task-1')).json();
+  assert.equal(st.status, 'SUCCEEDED');
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal(health.qwen_video.model, 'wan2.6-i2v-flash');
+});
+
+test('multi reference: video r2v media array, image array', async (t) => {
+  const { createQwenVideoEngine } = require('../src/qwen-video');
+  let videoBody;
+  const vEngine = createQwenVideoEngine({ enabled: true, apiKey: 'sk' },
+    { fetchImpl: async (url, opts) => { if (opts) videoBody = JSON.parse(opts.body);
+      return { ok: true, json: async () => ({ output: { task_id: 't9', task_status: 'PENDING' } }) }; } });
+  await vEngine.submit({ prompt: 'two wrestlers face off', references: [
+    { png: Buffer.from('a'), mime: 'image/jpeg' }, { png: Buffer.from('b'), mime: 'image/png' }] });
+  assert.equal(videoBody.model, 'wan2.7-r2v');
+  assert.equal(videoBody.input.media.length, 2);
+  assert.equal(videoBody.input.media[0].type, 'reference_image');
+  const { createQwenImageEngine } = require('../src/qwen-image');
+  let imgBody;
+  const iEngine = createQwenImageEngine({ enabled: true, apiKey: 'sk' },
+    { fetchImpl: async (url, opts) => { imgBody = JSON.parse(opts.body);
+      return { ok: true, json: async () => ({ data: [{ b64_json: 'AAAA' }] }) }; } });
+  await iEngine.generate({ prompt: 'blend them', references: [
+    { png: Buffer.from('a'), mime: 'image/png' }, { png: Buffer.from('b'), mime: 'image/jpeg' }] });
+  assert.equal(imgBody.image.length, 2);
+  assert.match(imgBody.image[1], /^data:image\/jpeg;base64,/);
+});

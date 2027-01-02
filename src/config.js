@@ -73,6 +73,13 @@ function loadConfig(env = process.env) {
       referenceStrength: Number(env.PHOTO_REFERENCE_STRENGTH) || 0.55,
       timeoutMs: int(env.PHOTO_TIMEOUT_MS, 600000),
     },
+    qwenVideo: {
+      enabled: bool(env.QWEN_VIDEO_ENABLED, Boolean(env.QWEN_API_KEY || env.DASHSCOPE_API_KEY)),
+      apiKey: env.QWEN_API_KEY || env.DASHSCOPE_API_KEY || '',
+      apiUrl: env.QWEN_VIDEO_API_URL || env.QWEN_API_URL || '',
+      model: env.QWEN_VIDEO_MODEL || 'wan2.6-i2v-flash',
+      t2vModel: env.QWEN_VIDEO_T2V_MODEL || 'wan2.6-t2v',
+    },
     qwenImage: {
       enabled: bool(env.QWEN_IMAGE_ENABLED, Boolean(env.QWEN_API_KEY || env.DASHSCOPE_API_KEY)),
       apiKey: env.QWEN_API_KEY || env.DASHSCOPE_API_KEY || '',

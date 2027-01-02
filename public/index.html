@@ -197,8 +197,9 @@
         <input id="aiCharacter" type="text" placeholder="character name (optional)" spellcheck="false" />
         <label class="lock-label"><input id="aiNsfw" type="checkbox" /> NSFW 18+</label>
         <label class="lock-label"><input id="aiUseDataset" type="checkbox" /> use image database references</label>
-        <input id="aiReference" type="file" accept="image/png,image/jpeg,image/webp" />
+        <input id="aiReference" type="file" accept="image/png,image/jpeg,image/webp" multiple />
         <button class="mini" id="aiImageBtn" type="button">generate</button>
+        <button class="mini" id="aiVideoBtn" type="button">generate video (Qwen/Wan)</button>
         <button class="mini" id="aiSaveCharacterBtn" type="button">save character</button></div>
       <div class="field"><label>Default personality</label>
         <input id="aiPersonality" type="text" placeholder="system prompt…" spellcheck="false" />

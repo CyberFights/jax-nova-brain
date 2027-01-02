@@ -31,7 +31,11 @@ function createQwenImageEngine(config = {}, deps = {}) {
     const body = { model: state.model, prompt, n: 1,
       size: `${Math.round(width)}x${Math.round(height)}`,
       ...(seed != null ? { seed: Math.max(0, Number(seed) || 0) } : {}) };
-    if (referencePng) body.image = `data:${referenceMime || 'image/png'};base64,${referencePng.toString('base64')}`;
+    const refs = (arguments[0].references && arguments[0].references.length)
+      ? arguments[0].references : null;
+    if (refs) body.image = refs.slice(0, 10).map((r) =>
+      `data:${r.mime || 'image/png'};base64,${r.png.toString('base64')}`);
+    else if (referencePng) body.image = `data:${referenceMime || 'image/png'};base64,${referencePng.toString('base64')}`;
     const res = await fetchImpl(url, { method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
       body: JSON.stringify(body), signal: AbortSignal.timeout(config.timeoutMs || 180000) });
