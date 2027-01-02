@@ -59,7 +59,7 @@ function createQwenEngine(config = {}, deps = {}) {
     enabled,
     ready: false,
     model: MODEL_NAME,
-    mode: config.serverUrl ? 'server' : 'local',
+    mode: config.apiKey ? 'api' : config.serverUrl ? 'server' : 'local',
     error: null,
     downloading: false,
   };
@@ -69,6 +69,7 @@ function createQwenEngine(config = {}, deps = {}) {
   async function init() {
     if (!enabled) return state;
     try {
+      if (config.apiKey) { state.ready = true; state.model = config.apiModel || 'qwen-plus'; return state; }
       if (config.serverUrl) {
         state.ready = true;
         return state;
@@ -105,12 +106,16 @@ function createQwenEngine(config = {}, deps = {}) {
   async function generate({ system, history = [], message }) {
     if (!enabled || !state.ready) throw new Error('Qwen engine not ready');
     const run = queue.then(async () => {
-      if (config.serverUrl) {
-        const res = await fetch(`${config.serverUrl.replace(/\/$/, '')}/v1/chat/completions`, {
+      if (config.apiKey || config.serverUrl) {
+        const base = config.apiKey
+          ? (config.apiUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/$/, '')
+          : `${config.serverUrl.replace(/\/$/, '')}/v1`;
+        const res = await (deps.fetchImpl || fetch)(`${base}/chat/completions`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json',
+            ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
           body: JSON.stringify({
-            model: 'qwen',
+            model: config.apiKey ? (config.apiModel || 'qwen-plus') : 'qwen',
             messages: [
               ...(system ? [{ role: 'system', content: system }] : []),
               ...history,
@@ -121,7 +126,7 @@ function createQwenEngine(config = {}, deps = {}) {
           }),
           signal: AbortSignal.timeout(config.timeoutMs || 120000),
         });
-        if (!res.ok) throw new Error(`Qwen server HTTP ${res.status}`);
+        if (!res.ok) throw new Error(`Qwen ${config.apiKey ? 'API' : 'server'} HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
         const data = await res.json();
         const text = data.choices && data.choices[0] && data.choices[0].message.content;
         if (!text) throw new Error('Qwen server returned no text');

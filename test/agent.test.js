@@ -2322,3 +2322,20 @@ test('tts/voices error handlers do not reference stt-only vars; personality moda
   assert.match(personality, /\.holo-backdrop \{/);
   assert.match(personality, /\.holo-popup \{/);
 });
+
+test('qwen hosted API mode uses key, model and base URL', async () => {
+  const { createQwenEngine } = require('../src/qwen');
+  let seen;
+  const engine = createQwenEngine(
+    { enabled: true, apiKey: 'sk-test', apiModel: 'qwen-max',
+      apiUrl: 'https://example.test/v1/', maxTokens: 50 },
+    { fetchImpl: async (url, opts) => { seen = { url, opts };
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'api reply' } }] }) }; } });
+  await engine.init();
+  assert.equal(engine.status().mode, 'api');
+  assert.equal(engine.status().ready, true);
+  assert.equal(await engine.generate({ system: 's', message: 'hi' }), 'api reply');
+  assert.equal(seen.url, 'https://example.test/v1/chat/completions');
+  assert.equal(seen.opts.headers.authorization, 'Bearer sk-test');
+  assert.equal(JSON.parse(seen.opts.body).model, 'qwen-max');
+});
