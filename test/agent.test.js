@@ -2404,3 +2404,18 @@ test('nsfw image requests skip filtered hosted API, use own renderer', async (t)
   assert.equal(normal.engine, 'qwen-image');
   assert.equal(apiCalled, true);
 });
+
+test('qwen image falls back to native DashScope route on 404', async (t) => {
+  const { createQwenImageEngine } = require('../src/qwen-image');
+  const urls = [];
+  const engine = createQwenImageEngine(
+    { enabled: true, apiKey: 'sk-test', apiUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+    { fetchImpl: async (url) => { urls.push(url);
+      if (url.includes('/images/generations')) return { ok: false, status: 404, text: async () => 'not found' };
+      if (url.includes('multimodal-generation')) return { ok: true, json: async () => ({
+        output: { choices: [{ message: { content: [{ image: 'https://cdn.test/out.png' }] } }] } }) };
+      return { ok: true, arrayBuffer: async () => Buffer.from('nativepng') }; } });
+  const shot = await engine.generate({ prompt: 'wrestler', width: 1024, height: 1024 });
+  assert.equal(shot.png.toString(), 'nativepng');
+  assert.ok(urls[1].includes('/api/v1/services/aigc/multimodal-generation/generation'));
+});

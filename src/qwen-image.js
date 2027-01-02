@@ -1,44 +1,80 @@
 'use strict';
-/** Qwen-Image via hosted API (DashScope OpenAI-compatible
- * /images/generations). Optional engine: own renderer + FLUX stay
- * fallbacks. Minor guard enforced before any call. */
+/** Qwen-Image via hosted API. Two routes:
+ * 1. OpenAI-compatible /images/generations — needs a workspace MaaS
+ *    domain ({WorkspaceId}.<region>.maas.aliyuncs.com); the generic
+ *    dashscope host 404s it.
+ * 2. DashScope native multimodal-generation on the generic host —
+ *    works with a plain DashScope key, no workspace id.
+ * Route 2 is tried automatically when route 1 returns 404.
+ * Own renderer + FLUX stay fallbacks. Minors hard-blocked first. */
 function createQwenImageEngine(config = {}, deps = {}) {
   const fetchImpl = deps.fetchImpl || fetch;
   const enabled = Boolean(config.enabled && config.apiKey);
   const state = { enabled, ready: enabled,
     model: config.model || 'qwen-image-3.5', mode: 'api', error: null };
-  async function generate({ prompt, width = 1024, height = 1024, seed, nsfw, referencePng, referenceMime }) {
-    if (!enabled) throw new Error('Qwen image not enabled');
-    if (/\b(child|children|minor|underage|teen|kid|schoolgirl|schoolboy|loli|shota)\b/i.test(prompt)) {
-      const e = new Error('Adults only.'); e.code = 'ADULTS_ONLY'; throw e;
-    }
+
+  function nativeUrl() {
+    if (config.imageApiUrl) return config.imageApiUrl;
+    const base = (config.apiUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+      .replace(/\/compatible-mode\/v1\/?$/, '');
+    return `${base}/api/v1/services/aigc/multimodal-generation/generation`;
+  }
+  async function download(url) {
+    const img = await fetchImpl(url);
+    if (!img.ok) throw new Error(`Qwen image download HTTP ${img.status}`);
+    return Buffer.from(await img.arrayBuffer());
+  }
+  async function viaCompatible({ prompt, width, height, seed, referencePng, referenceMime }) {
     const base = (config.apiUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/$/, '');
-    const clamp = (v) => Math.min(2048, Math.max(256, Math.round(Number(v) || 1024)));
+    const url = config.imageApiUrl && config.imageApiUrl.includes('/images/generations')
+      ? config.imageApiUrl : `${base}/images/generations`;
     const body = { model: state.model, prompt, n: 1,
-      size: `${clamp(width)}x${clamp(height)}`,
-      ...(seed != null && Number.isFinite(Number(seed))
-        ? { seed: Math.min(2147483647, Math.max(0, Math.floor(Number(seed)))) } : {}) };
-    if (referencePng) body.image =
-      `data:${referenceMime || 'image/png'};base64,${referencePng.toString('base64')}`;
-    const res = await fetchImpl(`${base}/images/generations`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json',
-        authorization: `Bearer ${config.apiKey}` },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(config.timeoutMs || 180000),
-    });
-    if (!res.ok) throw new Error(`Qwen image HTTP ${res.status}: ${(await res.text()).slice(0, 240)}`);
+      size: `${Math.round(width)}x${Math.round(height)}`,
+      ...(seed != null ? { seed: Math.max(0, Number(seed) || 0) } : {}) };
+    if (referencePng) body.image = `data:${referenceMime || 'image/png'};base64,${referencePng.toString('base64')}`;
+    const res = await fetchImpl(url, { method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(config.timeoutMs || 180000) });
+    if (!res.ok) { const e = new Error(`Qwen image HTTP ${res.status}: ${(await res.text()).slice(0, 240)}`);
+      e.status = res.status; throw e; }
     const data = await res.json();
     const item = (data.data || [])[0] || {};
-    if (item.b64_json) return { png: Buffer.from(item.b64_json, 'base64'),
-      seed: body.seed || null, engine: 'qwen-image' };
-    if (item.url) {
-      const img = await fetchImpl(item.url);
-      if (!img.ok) throw new Error(`Qwen image download HTTP ${img.status}`);
-      return { png: Buffer.from(await img.arrayBuffer()),
-        seed: body.seed || null, engine: 'qwen-image' };
-    }
+    if (item.b64_json) return Buffer.from(item.b64_json, 'base64');
+    if (item.url) return download(item.url);
     throw new Error('Qwen image returned no image');
+  }
+  async function viaNative({ prompt, width, height, seed, referencePng, referenceMime }) {
+    const content = [];
+    if (referencePng) content.push({ image: `data:${referenceMime || 'image/png'};base64,${referencePng.toString('base64')}` });
+    content.push({ text: prompt });
+    const body = { model: state.model,
+      input: { messages: [{ role: 'user', content }] },
+      parameters: { size: `${Math.round(width)}*${Math.round(height)}`, n: 1,
+        ...(seed != null ? { seed: Math.max(0, Number(seed) || 0) } : {}) } };
+    const res = await fetchImpl(nativeUrl(), { method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(config.timeoutMs || 180000) });
+    if (!res.ok) throw new Error(`Qwen image (native) HTTP ${res.status}: ${(await res.text()).slice(0, 240)}`);
+    const data = await res.json();
+    const parts = (((data.output || {}).choices || [])[0] || {}).message?.content || [];
+    const img = parts.find((p) => p.image);
+    if (img) return download(img.image);
+    throw new Error(`Qwen image (native) returned no image: ${JSON.stringify(data).slice(0, 200)}`);
+  }
+  async function generate(opts) {
+    if (!enabled) throw new Error('Qwen image not enabled');
+    if (/\b(child|children|minor|underage|teen|kid|schoolgirl|schoolboy|loli|shota)\b/i.test(opts.prompt)) {
+      const e = new Error('Adults only.'); e.code = 'ADULTS_ONLY'; throw e;
+    }
+    try {
+      const png = await viaCompatible(opts);
+      return { png, seed: opts.seed ?? null, engine: 'qwen-image' };
+    } catch (err) {
+      if (err.status !== 404) throw err;
+      console.warn('Qwen image compatible route 404 — trying DashScope native route');
+      const png = await viaNative(opts);
+      return { png, seed: opts.seed ?? null, engine: 'qwen-image' };
+    }
   }
   return { generate, status: () => ({ ...state }) };
 }
